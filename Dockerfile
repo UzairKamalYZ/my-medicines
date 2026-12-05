@@ -1,4 +1,5 @@
 FROM node:22-alpine
+LABEL app=my-medicines
 WORKDIR /app
 COPY server.js ./
 COPY public ./public

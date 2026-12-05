@@ -1,10 +1,16 @@
+# Project name pinned so the data volume stays my-medicines_medicines-data wherever
+# the repository is cloned.
+name: my-medicines
+
 services:
   medicines:
     build: .
+    image: my-medicines:latest
     container_name: my-medicines
     restart: unless-stopped
     ports:
-      - "127.0.0.1:8052:3000"   # only reachable locally; Cloudflare Tunnel exposes it
+      # only reachable locally; Cloudflare Tunnel exposes it
+      - "127.0.0.1:${MEDICINES_PORT:-8052}:3000"
     volumes:
       - medicines-data:/data
 

@@ -12,40 +12,25 @@ Scan medicine boxes, keep an overview of your medicines, and see every expiry da
 node server.js          # http://localhost:3000
 ```
 
-## Deploy on len-srv (one time)
+## Deploy on len-srv
 
-**Step 1:** SSH into the server and run setup:
+It runs in Docker, published on `127.0.0.1:8052`, as the `my-medicines` systemd user service
+from `~/apps/my-medicines` (like sysdash and my-stats). The service runs `deployment/deploy.sh`,
+which redeploys every new commit on `main`: build, replace the container, check
+`/api/health`, and roll back if the new version doesn't come up. So **merging to `main` is
+how code reaches the server.**
+
+Cloudflare Tunnel publishes it as `med.kamtechsolutions.eu` (Public Hostname → `HTTP` ·
+`localhost:8052`), protected by Cloudflare Access (your email only).
+
+Install, the one-time move from the old root timer, logs and settings:
+[deployment/README.md](deployment/README.md).
+
 ```bash
-ssh uk@192.168.1.200
-git clone https://github.com/UzairKamalYZ/my-medicines.git /tmp/my-medicines
-sudo bash /tmp/my-medicines/deploy/setup.sh
-```
-This installs Docker (if missing), clones to `/opt/my-medicines`, starts the app on `localhost:8052`
-and enables a systemd timer that checks `main` every minute and redeploys on new commits.
-
-> Private repo? Add a deploy key (read-only) for root and run with
-> `sudo REPO=git@github.com:UzairKamalYZ/my-medicines.git bash ...`
-
-**Step 2:** Check it runs:
-```bash
+systemctl --user status my-medicines         # is it running
+journalctl --user -u my-medicines -f         # deploy log
+docker logs my-medicines                     # app logs
 curl http://localhost:8052/api/health
-```
-
-**Step 3:** Expose via Cloudflare Tunnel: Cloudflare dashboard → Zero Trust → Networks → Tunnels →
-your tunnel → **Public Hostname** → Add:
-- Subdomain: `meds` · Domain: `kamtechsolutions.eu`
-- Service: `HTTP` · URL: `localhost:8052`
-
-**Step 4:** Protect it (recommended, it's your health data): Zero Trust → Access → Applications →
-Add → Self-hosted → `meds.kamtechsolutions.eu` → policy: allow your email only.
-
-## Useful commands
-
-```bash
-systemctl list-timers medicines-deploy.timer      # next check
-journalctl -u medicines-deploy -n 20              # deploy logs
-sudo /opt/my-medicines/deploy/auto-deploy.sh --force   # redeploy now
-docker logs my-medicines                          # app logs
 ```
 
 ## Backup

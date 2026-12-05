@@ -1,0 +1,20 @@
+# systemd user unit — keeps deployment/deploy.sh running (and so the container) across
+# crashes and reboots, and redeploys every new commit on main. Assumes the repository is
+# at ~/apps/my-medicines; edit the two paths below if it lives elsewhere.
+# Install steps: deployment/README.md.
+
+[Unit]
+Description=My Medicines (Docker, 127.0.0.1:8052 behind Cloudflare Tunnel, follows main)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=%h/apps/my-medicines
+ExecStart=%h/apps/my-medicines/deployment/deploy.sh
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Restart=always
+RestartSec=10
+TimeoutStopSec=40
+
+[Install]
+WantedBy=default.target
