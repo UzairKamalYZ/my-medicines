@@ -1,0 +1,8 @@
+[Unit]
+Description=My Medicines - pull main and redeploy if changed
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/my-medicines/deploy/auto-deploy.sh

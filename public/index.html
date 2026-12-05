@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0f766e">
+  <title>My Medicines</title>
+  <script src="https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+  <style>
+    :root { --bg:#f6f7f9; --card:#fff; --text:#1f2933; --muted:#6b7280; --brand:#0f766e;
+            --red:#b91c1c; --red-bg:#fee2e2; --amber:#92400e; --amber-bg:#fef3c7; --green:#166534; --green-bg:#dcfce7; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family: system-ui, -apple-system, sans-serif; background:var(--bg); color:var(--text); }
+    header { background:var(--brand); color:#fff; padding:16px; }
+    header h1 { margin:0; font-size:20px; }
+    main { max-width:560px; margin:0 auto; padding:16px; padding-bottom:90px; }
+    nav { position:fixed; bottom:0; left:0; right:0; display:flex; background:#fff; border-top:1px solid #e5e7eb; }
+    nav button { flex:1; padding:16px; border:0; background:none; font-size:15px; color:var(--muted); }
+    nav button.active { color:var(--brand); font-weight:600; }
+    .summary { display:flex; gap:8px; margin-bottom:16px; }
+    .summary div { flex:1; background:var(--card); border-radius:10px; padding:10px; text-align:center; font-size:13px; color:var(--muted); }
+    .summary b { display:block; font-size:22px; color:var(--text); }
+    .card { background:var(--card); border-radius:12px; padding:14px; margin-bottom:10px; box-shadow:0 1px 2px rgba(0,0,0,.05); }
+    .row { display:flex; justify-content:space-between; align-items:center; gap:10px; }
+    .name { font-weight:600; font-size:16px; }
+    .meta { color:var(--muted); font-size:13px; margin-top:4px; }
+    .badge { padding:4px 10px; border-radius:999px; font-size:13px; font-weight:600; white-space:nowrap; }
+    .expired { background:var(--red-bg); color:var(--red); }
+    .soon { background:var(--amber-bg); color:var(--amber); }
+    .ok { background:var(--green-bg); color:var(--green); }
+    .del { border:0; background:none; color:var(--muted); font-size:13px; padding:0; margin-top:8px; cursor:pointer; }
+    input, textarea { width:100%; padding:12px; font-size:16px; border:1px solid #d1d5db; border-radius:8px; margin:4px 0 12px; font-family:inherit; }
+    label { font-size:14px; font-weight:600; }
+    .btn { width:100%; padding:14px; font-size:16px; border:0; border-radius:10px; background:var(--brand); color:#fff; font-weight:600; cursor:pointer; }
+    .btn.secondary { background:#e5e7eb; color:var(--text); margin-top:8px; }
+    #reader { width:100%; border-radius:12px; overflow:hidden; margin-bottom:12px; }
+    .empty { text-align:center; color:var(--muted); padding:40px 0; }
+    .hidden { display:none; }
+    .small { font-size:12px; color:var(--muted); word-break:break-all; }
+  </style>
+</head>
+<body>
+  <header><h1>💊 My Medicines</h1></header>
+
+  <main>
+    <!-- Overview -->
+    <section id="view-list">
+      <div class="summary">
+        <div><b id="countTotal">0</b>Total</div>
+        <div><b id="countSoon">0</b>Expiring soon</div>
+        <div><b id="countExpired">0</b>Expired</div>
+      </div>
+      <input id="search" placeholder="Search medicines…">
+      <div id="list"></div>
+    </section>
+
+    <!-- Scan / add -->
+    <section id="view-scan" class="hidden">
+      <div id="reader"></div>
+      <button class="btn" id="scanBtn">📷 Scan medicine box</button>
+      <button class="btn secondary" id="manualBtn">Add without scanning</button>
+
+      <form id="form" class="card hidden" style="margin-top:16px">
+        <label>Name *</label>
+        <input id="f-name" required placeholder="e.g. Dafalgan 1g">
+        <label>Expiry date *</label>
+        <input id="f-expiry" type="date" required>
+        <label>Batch</label>
+        <input id="f-batch">
+        <label>Notes</label>
+        <textarea id="f-notes" rows="2" placeholder="e.g. 1 tablet when needed"></textarea>
+        <input id="f-gtin" type="hidden">
+        <input id="f-serial" type="hidden">
+        <div id="f-raw" class="small"></div>
+        <button class="btn" type="submit" style="margin-top:12px">Save medicine</button>
+        <button class="btn secondary" type="button" id="cancelBtn">Cancel</button>
+      </form>
+    </section>
+  </main>
+
+  <nav>
+    <button id="tab-list" class="active">📋 My medicines</button>
+    <button id="tab-scan">➕ Add</button>
+  </nav>
+
+  <script>
+    const $ = id => document.getElementById(id);
+    const SOON_DAYS = 60;
+    let medicines = [];
+    let scanner = null;
+
+    // ---------- helpers ----------
+    const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+    function daysLeft(expiry) {
+      const today = new Date(); today.setHours(0,0,0,0);
+      return Math.round((new Date(expiry + 'T00:00:00') - today) / 86400000);
+    }
+
+    function status(expiry) {
+      const d = daysLeft(expiry);
+      if (d < 0) return { cls: 'expired', text: 'Expired' };
+      if (d <= SOON_DAYS) return { cls: 'soon', text: d === 0 ? 'Expires today' : `${d} days left` };
+      return { cls: 'ok', text: 'OK' };
+    }
+
+    const fmtDate = iso => new Date(iso + 'T00:00:00').toLocaleDateString('en-GB', { day:'2-digit', month:'short', year:'numeric' });
+
+    // GS1 DataMatrix: (01) GTIN, (17) expiry YYMMDD, (10) batch, (21) serial
+    function parseGS1(raw) {
+      const GS = '\x1d';
+      const s = raw.replace(/^\]d2/, '').replace(/^\x1d/, '');
+      const out = {};
+      let i = 0;
+      while (i < s.length) {
+        const ai = s.slice(i, i + 2); i += 2;
+        if (ai === '01') { out.gtin = s.slice(i, i + 14); i += 14; }
+        else if (ai === '17' || ai === '15') { out.expiry = s.slice(i, i + 6); i += 6; }
+        else if (ai === '10' || ai === '21') {
+          let end = s.indexOf(GS, i); if (end < 0) end = s.length;
+          out[ai === '10' ? 'batch' : 'serial'] = s.slice(i, end);
+          i = end + 1;
+        } else break;
+      }
+      return out;
+    }
+
+    // YYMMDD -> YYYY-MM-DD ; day "00" means end of that month
+    function gs1DateToIso(yymmdd) {
+      if (!yymmdd || yymmdd.length !== 6) return '';
+      const y = 2000 + +yymmdd.slice(0, 2), m = +yymmdd.slice(2, 4);
+      let d = +yymmdd.slice(4, 6);
+      if (d === 0) d = new Date(y, m, 0).getDate();
+      return `${y}-${String(m).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
+    }
+
+    // ---------- API ----------
+    async function loadMedicines() {
+      const r = await fetch('api/medicines');
+      medicines = await r.json();
+      render();
+    }
+
+    async function deleteMedicine(id) {
+      if (!confirm('Remove this medicine?')) return;
+      await fetch('api/medicines/' + id, { method: 'DELETE' });
+      loadMedicines();
+    }
+
+    // ---------- overview ----------
+    function render() {
+      const q = $('search').value.toLowerCase();
+      const items = medicines.filter(m => m.name.toLowerCase().includes(q));
+
+      $('countTotal').textContent = medicines.length;
+      $('countSoon').textContent = medicines.filter(m => status(m.expiry).cls === 'soon').length;
+      $('countExpired').textContent = medicines.filter(m => status(m.expiry).cls === 'expired').length;
+
+      if (!items.length) {
+        $('list').innerHTML = `<div class="empty">${medicines.length ? 'No match.' : 'No medicines yet.<br>Tap ➕ Add to scan your first box.'}</div>`;
+        return;
+      }
+      $('list').innerHTML = items.map(m => {
+        const st = status(m.expiry);
+        return `<div class="card">
+          <div class="row">
+            <div>
+              <div class="name">${esc(m.name)}</div>
+              <div class="meta">Expires <b>${fmtDate(m.expiry)}</b>${m.batch ? ' · Batch ' + esc(m.batch) : ''}</div>
+              ${m.notes ? `<div class="meta">${esc(m.notes)}</div>` : ''}
+            </div>
+            <span class="badge ${st.cls}">${st.text}</span>
+          </div>
+          <button class="del" data-id="${esc(m.id)}">Remove</button>
+        </div>`;
+      }).join('');
+    }
+
+    $('list').addEventListener('click', e => {
+      if (e.target.classList.contains('del')) deleteMedicine(e.target.dataset.id);
+    });
+    $('search').addEventListener('input', render);
+
+    // ---------- tabs ----------
+    function showTab(name) {
+      $('view-list').classList.toggle('hidden', name !== 'list');
+      $('view-scan').classList.toggle('hidden', name !== 'scan');
+      $('tab-list').classList.toggle('active', name === 'list');
+      $('tab-scan').classList.toggle('active', name === 'scan');
+      if (name === 'list') { stopScanner(); loadMedicines(); }
+    }
+    $('tab-list').onclick = () => showTab('list');
+    $('tab-scan').onclick = () => showTab('scan');
+
+    // ---------- scanning ----------
+    function stopScanner() {
+      if (scanner && scanner.isScanning) scanner.stop().catch(() => {});
+    }
+
+    function openForm(data = {}) {
+      $('form').classList.remove('hidden');
+      // Reuse the name if this product was saved before
+      const known = data.gtin && medicines.find(m => m.gtin === data.gtin);
+      $('f-name').value = known ? known.name : '';
+      $('f-expiry').value = gs1DateToIso(data.expiry);
+      $('f-batch').value = data.batch || '';
+      $('f-notes').value = '';
+      $('f-gtin').value = data.gtin || '';
+      $('f-serial').value = data.serial || '';
+      $('f-raw').textContent = data.raw ? 'Scanned: ' + data.raw.replace(/\x1d/g, '<GS>') : '';
+      (known ? $('f-expiry') : $('f-name')).focus();
+    }
+
+    $('scanBtn').onclick = () => {
+      $('form').classList.add('hidden');
+      if (!scanner) {
+        scanner = new Html5Qrcode('reader', {
+          formatsToSupport: [Html5QrcodeSupportedFormats.DATA_MATRIX, Html5QrcodeSupportedFormats.EAN_13],
+        });
+      }
+      scanner.start({ facingMode: 'environment' }, { fps: 10, qrbox: 250 }, text => {
+        stopScanner();
+        openForm({ ...parseGS1(text), raw: text });
+      }).catch(err => alert('Camera error: ' + err));
+    };
+
+    $('manualBtn').onclick = () => { stopScanner(); openForm(); };
+    $('cancelBtn').onclick = () => $('form').classList.add('hidden');
+
+    $('form').onsubmit = async e => {
+      e.preventDefault();
+      const body = {
+        name: $('f-name').value, expiry: $('f-expiry').value, batch: $('f-batch').value,
+        notes: $('f-notes').value, gtin: $('f-gtin').value, serial: $('f-serial').value,
+      };
+      const r = await fetch('api/medicines', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      });
+      if (!r.ok) return alert((await r.json()).error || 'Could not save');
+      $('form').classList.add('hidden');
+      showTab('list');
+    };
+
+    loadMedicines();
+  </script>
+</body>
+</html>

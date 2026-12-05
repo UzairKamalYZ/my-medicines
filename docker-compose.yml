@@ -1,0 +1,12 @@
+services:
+  medicines:
+    build: .
+    container_name: my-medicines
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8052:3000"   # only reachable locally; Cloudflare Tunnel exposes it
+    volumes:
+      - medicines-data:/data
+
+volumes:
+  medicines-data:
