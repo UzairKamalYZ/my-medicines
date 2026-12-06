@@ -3,8 +3,10 @@
 Scan medicine boxes, keep an overview of your medicines, and see every expiry date.
 
 - Scan the 2D DataMatrix on the box: expiry, batch and product number are filled in automatically
+  (the plain barcode only holds the product number, so the expiry is then typed in)
 - Overview sorted by expiry: **Expired** (red), **≤ 60 days** (orange), **OK** (green)
-- Zero dependencies: Node.js built-ins only, data stored in a JSON file (Docker volume)
+- Scans every code on a pack: the GS1 DataMatrix (EU), the German PPN/PZN DataMatrix, EAN/UPC, GS1-128 and PZN barcodes, live or from a photo
+- Zero runtime dependencies: Node.js built-ins only, data stored in a JSON file (Docker volume); the barcode decoder is vendored in `public/vendor/` (no CDN)
 
 ## Run locally
 
