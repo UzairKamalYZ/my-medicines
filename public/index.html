@@ -264,7 +264,14 @@
     const scanMsg = (text, warn = false) => { $('scanMsg').textContent = text; $('scanMsg').classList.toggle('warn', warn); };
     const scanDiag = text => { $('scanDiag').textContent = text; };
     const sleep = ms => new Promise(r => setTimeout(r, ms));
-    let stream = null, scanning = false;
+    let stream = null, scanning = false, starting = false;
+    const APP_VERSION = '2026-12-07c';
+
+    // Some phones' own barcode reader never answers (no result, no error). Everything that
+    // waits on it gets a time limit, and once it has failed to answer it is not used again.
+    const withTimeout = (promise, ms, what) => Promise.race([
+      promise, new Promise((_, reject) => setTimeout(() => reject(new Error(what + ' did not answer')), ms))]);
+    let nativeDead = false;
 
     // Two readers: the phone's own (if it has one) and the bundled zxing-cpp one. The phone's
     // own can claim DataMatrix support yet never find anything (Android without the Google Play
@@ -274,10 +281,18 @@
       return nativePromise ||= (async () => {
         if (!('BarcodeDetector' in window)) return null;
         try {
-          const supported = await BarcodeDetector.getSupportedFormats();
+          const supported = await withTimeout(BarcodeDetector.getSupportedFormats(), 2000, "the phone's reader");
           const formats = FORMATS.filter(f => supported.includes(f));
-          return formats.length ? new BarcodeDetector({ formats }) : null;
-        } catch { return null; }
+          if (!formats.length) return null;
+          const det = new BarcodeDetector({ formats });
+          return {   // the phone's reader, with a time limit on each read
+            async detect(src) {
+              if (nativeDead) return [];
+              try { return await withTimeout(det.detect(src), 3000, "the phone's reader"); }
+              catch (e) { if (/did not answer/.test(e.message)) nativeDead = true; throw e; }
+            },
+          };
+        } catch { nativeDead = true; return null; }
       })();
     }
     function getZxing() {
@@ -286,7 +301,7 @@
           BarcodeDetectionAPI.setZXingModuleOverrides({
             locateFile: (path, prefix) => path.endsWith('.wasm') ? 'vendor/zxing_reader.wasm' : prefix + path,
           });
-          await BarcodeDetectionAPI.prepareZXingModule({ fireImmediately: true });
+          await withTimeout(BarcodeDetectionAPI.prepareZXingModule({ fireImmediately: true }), 20000, 'the built-in reader (loading)');
           return new BarcodeDetectionAPI.BarcodeDetector({ formats: FORMATS });
         })();
         zxingPromise.catch(() => { zxingPromise = null; });   // try loading again next time
@@ -390,7 +405,7 @@
       ];
       for (const [fx, fy] of [[0, 0], [1, 0], [0, 1], [1, 1]])
         views.push(['quarter', () => view(image, W, H, fx * W / 2, fy * H / 2, W / 2, H / 2, 2000)]);
-      for (const [name, getDet] of [['phone', getNative], ['built-in', getZxing], ['MSI', async () => msiReader]]) {
+      for (const [name, getDet] of [['built-in', getZxing], ['MSI', async () => msiReader], ['phone', getNative]]) {
         let det;
         try { det = await getDet(); } catch (e) { log(`${name} reader failed to load (${errText(e)})`); continue; }
         if (!det) { log(`no ${name} reader`); continue; }
@@ -399,7 +414,7 @@
           try {
             const codes = await det.detect(make());
             if (codes.length) { log(`${name} reader found it (${vname})`); return codes; }
-          } catch (e) { errors++; last = errText(e); }
+          } catch (e) { errors++; last = errText(e); if (nativeDead && name === 'phone') break; }
         }
         log(`${name} reader: nothing found` + (errors ? ` (${errors} errors, last: ${last})` : ''));
       }
@@ -416,12 +431,21 @@
     }
 
     async function startScanner() {
-      if (scanning) return;
+      if (scanning || starting) return;   // already starting: a second tap does nothing
+      starting = true;
+      try { await openCamera(); } finally { starting = false; }
+    }
+
+    async function openCamera() {
       $('form').classList.add('hidden');
       scanDiag('');
       if (!navigator.mediaDevices?.getUserMedia) throw new Error('this browser has no camera access (the page must be opened over https)');
-      scanMsg('Starting the camera…');
-      getNative(); getZxing().catch(() => {});   // load while the camera starts
+      scanMsg('Starting the camera… (allow camera access if your phone asks)');
+      // Readers: the MSI one is ready at once; the others join when they have loaded
+      const readers = [['MSI', msiReader, false]];
+      let zxingErr = '';
+      getNative().then(d => { if (d) readers.push(['phone', d, false]); });
+      getZxing().then(z => readers.push(['built-in', z, false], ['built-in', z, true]), e => { zxingErr = errText(e); });
       stream = await navigator.mediaDevices.getUserMedia({
         audio: false,
         video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
@@ -429,29 +453,20 @@
       const track = stream.getVideoTracks()[0];
       try {   // keep refocusing as the box moves closer (not every camera can)
         if (track.getCapabilities?.().focusMode?.includes('continuous'))
-          await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] });
+          await withTimeout(track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }), 2000, 'focus');
       } catch { /* fine without */ }
       const video = $('video');
       video.srcObject = stream;
       $('reader').classList.remove('hidden');
-      await video.play();
+      await withTimeout(video.play(), 8000, 'the camera picture');
       scanning = true;
       scanMsg('Hold the code inside the frame, about 10–15 cm away, until it is sharp.');
-      const native = await getNative();
-      let zxing = null, zxingErr = '';
-      try { zxing = await getZxing(); } catch (e) { zxingErr = errText(e); }
-      if (!native && !zxing) throw new Error('no barcode reader could be loaded (' + zxingErr + ')');
-      // Take turns: the phone's reader on the whole picture, the built-in one on the whole
-      // picture and on the part inside the frame at full resolution.
-      const readers = [];
-      if (native) readers.push(['phone', native, false]);
-      if (zxing) readers.push(['built-in', zxing, false], ['built-in', zxing, true]);
-      readers.push(['MSI', msiReader, false]);
       let n = 0, errors = 0, last = '';
       const t0 = Date.now();
       while (scanning) {
         if (video.readyState >= 2 && video.videoWidth) {
           const [name, det, crop] = readers[n++ % readers.length];
+          if (name === 'phone' && nativeDead) continue;
           const W = video.videoWidth, H = video.videoHeight;
           let codes = [];
           try { codes = await det.detect(crop ? view(video, W, H, W * .08, H * .2, W * .84, H * .6, 4000) : video); }
@@ -459,13 +474,15 @@
           if (scanning && codes.length) {
             const code = bestCode(codes);
             stopScanner();
-            scanDiag(`Read by the ${name} reader.`);
+            scanDiag(`Read by the ${name} reader. (v${APP_VERSION})`);
             if (navigator.vibrate) navigator.vibrate(80);
             onScanned(code.rawValue, code.format);
             return;
           }
-          if (scanning) scanDiag(`Camera ${W}×${H} · readers: ${readers.map(r => r[0]).filter((v, i, a) => a.indexOf(v) === i).join(' + ')}` +
+          const names = [...new Set(readers.map(r => r[0]).filter(r => !(r === 'phone' && nativeDead)))];
+          if (scanning) scanDiag(`v${APP_VERSION} · camera ${W}×${H} · readers: ${names.join(' + ')}` +
             ` · ${Math.round((Date.now() - t0) / 1000)} s` + (errors ? ` · ${errors} errors (${last})` : '') +
+            (nativeDead && 'BarcodeDetector' in window ? " · phone's reader switched off (did not answer)" : '') +
             (zxingErr ? ` · built-in reader failed to load: ${zxingErr}` : ''));
         }
         await sleep(60);
@@ -524,7 +541,7 @@
       const log = [];
       try {
         const image = await createImageBitmap(file, { imageOrientation: 'from-image' }).catch(() => createImageBitmap(file));
-        log.push(`photo ${image.width}×${image.height}`);
+        log.push(`v${APP_VERSION} · photo ${image.width}×${image.height}`);
         const codes = await detectPhoto(image, t => log.push(t));
         scanDiag(log.join(' · '));
         if (!codes.length) throw new Error('none');
@@ -554,6 +571,11 @@
       $('form').classList.add('hidden');
       showTab('list');
     };
+
+    // Anything that goes wrong unexpectedly shows on the scan page instead of failing silently
+    const showError = e => scanDiag(`v${APP_VERSION} · error: ${errText(e)}`);
+    window.addEventListener('error', e => showError(e.error || e.message));
+    window.addEventListener('unhandledrejection', e => showError(e.reason));
 
     loadMedicines();
   </script>
