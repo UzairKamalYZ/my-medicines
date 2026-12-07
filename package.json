@@ -1,0 +1,13 @@
+{
+  "name": "my-medicines",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Scan medicine boxes, keep an overview of your medicines, and see every expiry date.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.17.0"
+  }
+}

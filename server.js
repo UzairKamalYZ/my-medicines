@@ -5,6 +5,8 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { createSam } = require('./sam');
+const ai = require('./ai');
 
 const PORT = process.env.PORT || 3000;
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
@@ -12,6 +14,10 @@ const DATA_FILE = path.join(DATA_DIR, 'medicines.json');
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
+
+// Belgium's official medicines list, for looking up scanned CNK codes and names
+const sam = createSam(DATA_DIR);
+sam.start();
 
 function load() {
   try { return JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')); }
@@ -29,10 +35,10 @@ function send(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
-function readBody(req) {
+function readBody(req, limit = 1e5) {
   return new Promise((resolve, reject) => {
     let data = '';
-    req.on('data', c => { data += c; if (data.length > 1e5) req.destroy(); });
+    req.on('data', c => { data += c; if (data.length > limit) { reject(new Error('too large')); req.destroy(); } });
     req.on('end', () => { try { resolve(JSON.parse(data || '{}')); } catch (e) { reject(e); } });
     req.on('error', reject);
   });
@@ -63,6 +69,35 @@ const server = http.createServer(async (req, res) => {
 
   try {
     if (url === '/api/health') return send(res, 200, { ok: true });
+
+    if (url === '/api/config') return send(res, 200, { ai: ai.enabled(), sam: sam.status() });
+
+    // Everything the official list knows about a CNK code
+    const pm = url.match(/^\/api\/product\/(\d{7})$/);
+    if (pm) {
+      const product = sam.describe(pm[1]);
+      return product ? send(res, 200, product) : send(res, 404, { error: 'not in the medicines list', sam: sam.status().state });
+    }
+
+    if (url === '/api/search') {
+      const q = new URL(req.url, 'http://x').searchParams.get('q') || '';
+      return send(res, 200, sam.search(q.slice(0, 100)));
+    }
+
+    // Read a photo of a box with AI, then find the product in the official list
+    if (url === '/api/recognize' && req.method === 'POST') {
+      const b = await readBody(req, 8e6);
+      const m = typeof b.image === 'string' && b.image.match(/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/);
+      if (!m) return send(res, 400, { error: 'send the photo as a JPEG, PNG or WebP data URL' });
+      let read;
+      try { read = await ai.readPackage({ mediaType: m[1], data: m[2] }); }
+      catch (e) { return send(res, e.status || 502, { error: e.message }); }
+      const cnk = (read.cnk || '').replace(/\D/g, '');
+      let product = cnk.length === 7 ? sam.describe(cnk) : null;
+      let matches = product ? [] : sam.search([read.name, read.strength].filter(Boolean).join(' '), 8);
+      if (!product && matches.length === 1) { product = sam.describe(matches[0].cnk); matches = []; }
+      return send(res, 200, { read, product, matches });
+    }
 
     if (url === '/api/medicines' && req.method === 'GET') {
       const list = load().sort((a, b) => a.expiry.localeCompare(b.expiry));

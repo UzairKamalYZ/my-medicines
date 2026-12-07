@@ -44,6 +44,17 @@
                border-radius:8px; padding:10px 12px; margin-bottom:10px; }
     #scanMsg.warn { border-left-color:var(--red); background:var(--red-bg); }
     #scanDiag { margin:-4px 0 10px; }
+    .info { background:#f0fdfa; border:1px solid #99f6e4; border-radius:10px; padding:10px 12px; margin:0 0 12px; font-size:14px; }
+    .info .t { font-weight:600; font-size:15px; margin-bottom:4px; }
+    .info .r { color:var(--muted); margin:2px 0; }
+    .info .r b { color:var(--text); font-weight:600; }
+    .info a { display:inline-block; margin:6px 10px 0 0; color:var(--brand); font-weight:600; text-decoration:none; }
+    .suggest { border:1px solid #d1d5db; border-radius:8px; margin:-8px 0 12px; overflow:hidden; }
+    .suggest:empty { display:none; }
+    .suggest .h { font-size:12px; color:var(--muted); padding:6px 10px; background:#f9fafb; }
+    .suggest button { display:block; width:100%; text-align:left; border:0; border-top:1px solid #e5e7eb; background:#fff; padding:10px; font-size:14px; cursor:pointer; }
+    .suggest button small { color:var(--muted); }
+    .card .acts { display:flex; gap:16px; }
     #scanDiag:empty { display:none; }
     #scanMsg:empty { display:none; }
   </style>
@@ -71,11 +82,15 @@
       <button class="btn" id="scanBtn">📷 Scan medicine box</button>
       <button class="btn secondary" id="photoBtn">🖼️ Scan from a photo</button>
       <input id="photoInput" type="file" accept="image/*" capture="environment" hidden>
+      <button class="btn secondary hidden" id="aiBtn">🤖 Read the box with AI (photo)</button>
+      <input id="aiInput" type="file" accept="image/*" capture="environment" hidden>
       <button class="btn secondary" id="manualBtn">Add without scanning</button>
 
       <form id="form" class="card hidden" style="margin-top:16px">
+        <div id="info" class="info hidden"></div>
         <label>Name *</label>
-        <input id="f-name" required placeholder="e.g. Dafalgan 1g">
+        <input id="f-name" required placeholder="e.g. Dafalgan 1g" autocomplete="off">
+        <div id="suggest" class="suggest"></div>
         <label>Expiry date *</label>
         <input id="f-expiry" type="date" required>
         <label>Batch</label>
@@ -232,13 +247,24 @@
             </div>
             <span class="badge ${st.cls}">${st.text}</span>
           </div>
-          <button class="del" data-id="${esc(m.id)}">Remove</button>
+          <div class="acts">
+            ${cnkOf(m.gtin) ? `<button class="del" data-info="${esc(cnkOf(m.gtin))}">ℹ️ Info</button>` : ''}
+            <button class="del" data-id="${esc(m.id)}">Remove</button>
+          </div>
+          <div class="info hidden"></div>
         </div>`;
       }).join('');
     }
 
-    $('list').addEventListener('click', e => {
-      if (e.target.classList.contains('del')) deleteMedicine(e.target.dataset.id);
+    $('list').addEventListener('click', async e => {
+      const b = e.target.closest('button.del');
+      if (!b) return;
+      if (b.dataset.id) return deleteMedicine(b.dataset.id);
+      const box = b.closest('.card').querySelector('.info');
+      if (!box.classList.contains('hidden')) return box.classList.add('hidden');
+      box.innerHTML = 'Looking it up…'; box.classList.remove('hidden');
+      const p = await fetchProduct(b.dataset.info);
+      box.innerHTML = p ? infoHtml(p) : 'Not found in the medicines list (yet).';
     });
     $('search').addEventListener('input', render);
 
@@ -265,7 +291,7 @@
     const scanDiag = text => { $('scanDiag').textContent = text; };
     const sleep = ms => new Promise(r => setTimeout(r, ms));
     let stream = null, scanning = false, starting = false;
-    const APP_VERSION = '2026-12-07c';
+    const APP_VERSION = '2026-12-07d';
 
     // Some phones' own barcode reader never answers (no result, no error). Everything that
     // waits on it gets a time limit, and once it has failed to answer it is not used again.
@@ -504,7 +530,8 @@
       openForm({ ...data, raw: text });
       if (!data.expiry) {
         scanMsg(data.gtin
-          ? `Read the ${data.kind}: it only holds the product number, not the expiry date. Type the expiry date printed or stamped on the box. (If the box also has a small square code, scan that instead: it holds the expiry date.)`
+          ? `Read the ${data.kind}: it only holds the product number, not the expiry date. Type the expiry date printed or stamped on the box` +
+            (config.ai ? ', or use "Read the box with AI" with a photo of the side that shows it.' : '. (If the box also has a small square code, scan that instead: it holds the expiry date.)')
           : 'Read a code, but it is not one this app knows. Fill in the details by hand.', true);
       }
     }
@@ -520,8 +547,121 @@
       $('f-gtin').value = data.gtin || '';
       $('f-serial').value = data.serial || '';
       $('f-raw').textContent = data.raw ? 'Scanned: ' + data.raw.replace(/\x1d/g, '<GS>') : '';
+      $('suggest').innerHTML = '';
+      showInfo(null);
       (known ? $('f-expiry') : $('f-name')).focus();
+      const cnk = cnkOf(data.gtin);
+      if (cnk) fetchProduct(cnk).then(p => { if (p) applyProduct(p, !known); });
     }
+
+    // ---------- the official medicines list (SAM) ----------
+    let config = { ai: false, sam: {} };
+    fetch('api/config').then(r => r.json()).then(c => {
+      config = c;
+      $('aiBtn').classList.toggle('hidden', !c.ai);
+    }).catch(() => {});
+
+    const cnkOf = gtin => (/^CNK\d{7}$/.test(gtin || '') ? gtin.slice(3) : null);
+    async function fetchProduct(cnk) {
+      try { const r = await fetch('api/product/' + cnk); return r.ok ? await r.json() : null; }
+      catch { return null; }
+    }
+    const packText = pack => (/^\d+$/.test(pack || '') ? `${pack} units` : pack || '');
+    const productName = p => (p.nonMedicinal ? p.name : p.pack ? `${p.name} (${packText(p.pack)})` : p.name);
+    // SAM delivery modus: "Free delivery" (FD, O, TF, …) needs no prescription; the others do
+    const prescriptionText = d => (!d ? '' : /^free delivery/i.test(d.text) ? 'Not needed' + (d.text.includes('/') ? ` (${d.text.split('/')[1].trim()})` : '')
+      : `Needed (${d.text || d.code})`);
+
+    function infoHtml(p) {
+      const row = (k, v) => (v ? `<div class="r">${k}: <b>${esc(v)}</b></div>` : '');
+      const links = [];
+      for (const [label, o] of [['Leaflet', p.leaflet], ['Product sheet', p.spc], ['BCFI / CBIP', p.bcfi]])
+        for (const l of ['nl', 'fr', 'de', 'en'])
+          if (o && o[l] && /^https?:\/\//.test(o[l])) links.push(`<a href="${esc(o[l])}" target="_blank" rel="noopener">${label} ${l.toUpperCase()}</a>`);
+      return `<div class="t">${esc(p.title || p.name)}</div>` +
+        row('Company', p.company) + row('Active ingredients', (p.ingredients || []).join(', ')) +
+        row('Form', [p.form, p.route].filter(Boolean).join(' · ')) + row('Pack', packText(p.pack)) +
+        row('Prescription', prescriptionText(p.prescription)) +
+        row('Price', p.price ? `€ ${p.price.toFixed(2)}` + (p.reimbursable ? ' (reimbursed)' : '') : '') +
+        row('CNK', p.cnk.replace(/^(\d{4})(\d{3})$/, '$1-$2')) +
+        (p.nonMedicinal ? '<div class="r">Not a medicine: no leaflet in the official list.</div>' : '') +
+        (links.length ? `<div>${links.join('')}</div>` : '');
+    }
+    function showInfo(p) { $('info').innerHTML = p ? infoHtml(p) : ''; $('info').classList.toggle('hidden', !p); }
+    function applyProduct(p, setName = true) {
+      showInfo(p);
+      $('f-gtin').value = 'CNK' + p.cnk;
+      if (setName || !$('f-name').value) $('f-name').value = productName(p);
+      $('suggest').innerHTML = '';
+    }
+
+    function showSuggestions(list, heading) {
+      $('suggest').innerHTML = list.length ? `<div class="h">${esc(heading)}</div>` + list.map(x =>
+        `<button type="button" data-cnk="${esc(x.cnk)}">${esc(x.name)} <small>${esc([x.pack, x.company].filter(Boolean).join(' · '))}</small></button>`).join('') : '';
+    }
+    $('suggest').addEventListener('click', async e => {
+      const b = e.target.closest('button[data-cnk]');
+      if (!b) return;
+      const p = await fetchProduct(b.dataset.cnk);
+      if (p) applyProduct(p);
+    });
+    // Suggestions from the medicines list while typing a name
+    let searchTimer = null;
+    $('f-name').addEventListener('input', () => {
+      clearTimeout(searchTimer);
+      const q = $('f-name').value.trim();
+      if (q.length < 3 || config.sam.state !== 'ready') { $('suggest').innerHTML = ''; return; }
+      searchTimer = setTimeout(async () => {
+        try { showSuggestions(await (await fetch('api/search?q=' + encodeURIComponent(q))).json(), 'From the medicines list — tap to fill in:'); }
+        catch { /* fine without */ }
+      }, 250);
+    });
+
+    // ---------- reading the box with AI ----------
+    async function photoForAi(file) {
+      const bm = await createImageBitmap(file, { imageOrientation: 'from-image' }).catch(() => createImageBitmap(file));
+      return view(bm, bm.width, bm.height, 0, 0, bm.width, bm.height, 1600).toDataURL('image/jpeg', 0.88);
+    }
+    // YYYY-MM (end of that month) or YYYY-MM-DD -> YYYY-MM-DD
+    function aiDate(s) {
+      let m = /^(\d{4})-(\d{2})$/.exec(s || '');
+      if (m) return `${m[1]}-${m[2]}-${String(new Date(+m[1], +m[2], 0).getDate()).padStart(2, '0')}`;
+      return /^\d{4}-\d{2}-\d{2}$/.test(s || '') ? s : '';
+    }
+    // onlyEmpty: keep what a scanned code already filled in
+    async function readWithAi(file, onlyEmpty) {
+      scanMsg('Reading the box with AI… (about 10–30 seconds)');
+      const r = await fetch('api/recognize', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ image: await photoForAi(file) }) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || 'HTTP ' + r.status);
+      const { read, product, matches } = j;
+      if (!read.isMedicinePackage) { scanMsg('The AI sees no medicine box in that photo.', true); return; }
+      if ($('form').classList.contains('hidden')) openForm({});
+      const set = (id, v) => { if (v && (!onlyEmpty || !$(id).value)) $(id).value = v; };
+      set('f-expiry', aiDate(read.expiry));
+      set('f-batch', read.batch);
+      if (!$('f-gtin').value) $('f-gtin').value = read.cnk && /^\d{7}$/.test(read.cnk) ? 'CNK' + read.cnk : read.gtin ? read.gtin.padStart(14, '0') : '';
+      if (product) applyProduct(product, !onlyEmpty || !$('f-name').value);
+      else {
+        set('f-name', [read.name, read.strength].filter(Boolean).join(' ') + (read.packSize ? ` (${read.packSize})` : ''));
+        if (matches.length) showSuggestions(matches, 'Is it one of these? Tap to fill in the details:');
+      }
+      const exp = read.expiryAsPrinted ? `expiry "${read.expiryAsPrinted}"` : 'no expiry date';
+      scanMsg(`The AI read ${exp}${read.batch ? `, lot ${read.batch}` : ''}. Check everything against the box before saving.` +
+        (read.notes ? ' Note: ' + read.notes : ''), !read.expiry);
+    }
+
+    $('aiBtn').onclick = () => { stopScanner(); $('aiInput').click(); };
+    $('aiInput').onchange = async e => {
+      const file = e.target.files[0];
+      e.target.value = '';
+      if (!file) return;
+      $('form').classList.add('hidden');
+      scanDiag('');
+      try { await readWithAi(file, false); }
+      catch (err) { scanMsg('AI reading failed: ' + err.message, true); }
+    };
 
     $('scanBtn').onclick = () => startScanner().catch(err => {
       stopScanner();
@@ -548,9 +688,16 @@
         const code = bestCode(codes);
         scanMsg('');
         onScanned(code.rawValue, code.format);
+        // The code has no expiry date: let the AI read it from the same photo
+        if (config.ai && !parseCode(code.rawValue, code.format).expiry)
+          await readWithAi(file, true).catch(err => scanMsg('AI reading failed: ' + err.message + '. Type the expiry date from the box.', true));
       } catch (e) {
         if (e.message !== 'none') log.push(errText(e));
         scanDiag(log.join(' · '));
+        if (config.ai) {   // no code the app can read: the AI can still read the box
+          await readWithAi(file, false).catch(err => scanMsg('No code found, and AI reading failed: ' + err.message, true));
+          return;
+        }
         scanMsg('No code found in that photo. Take it closer, sharp and straight on, with the code filling much of the picture.', true);
       }
     };
