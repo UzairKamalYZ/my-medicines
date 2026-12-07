@@ -123,8 +123,8 @@
     // Medicine packs carry one of:
     //   - GS1 DataMatrix / GS1-128: (01) GTIN, (17) expiry, (10) batch, (21) serial
     //   - IFA "PPN" DataMatrix (Germany, Austria): [)>␞06␝9N<PPN>␝1T<batch>␝D<expiry>␝S<serial>
-    //   - a plain EAN-13/EAN-8/UPC barcode, or a PZN barcode (Code 39, "-1234567"):
-    //     only the product number, no expiry or batch
+    //   - a plain EAN-13/EAN-8/UPC barcode, a PZN barcode (Code 39, "-1234567") or a Belgian
+    //     CNK barcode (MSI, "1234-567"): only the product number, no expiry or batch
     const GS = '\x1d';
     // GS1 application identifiers with a fixed length (AI -> length of the data)
     const GS1_FIXED = { '00': 18, '01': 14, '02': 14, '11': 6, '12': 6, '13': 6, '15': 6, '16': 6, '17': 6, '20': 2 };
@@ -134,6 +134,8 @@
       if (s.startsWith('[)>')) return parsePPN(s);
       const digits = s.replace(/\s/g, '');
       format = String(format).toUpperCase();
+      if (format === 'MSI')   // Belgian pharmacy code (CNK): 7 digits, printed as 1234-567
+        return { gtin: 'CNK' + digits.padStart(7, '0'), kind: 'Belgian CNK barcode' };
       if (/^-?\d{7,8}$/.test(digits) && (/CODE_39/.test(format) || digits.startsWith('-')))
         return { gtin: 'PZN' + digits.replace('-', '').padStart(8, '0'), kind: 'PZN barcode' };
       // EAN/UPC (a GS1 string with (01) is always longer than 13 digits)
@@ -294,13 +296,87 @@
     const errText = e => (e && (e.name ? e.name + ': ' : '') + (e.message || e)) || String(e);
 
     // A copy of part of an image, scaled so its longer side is at most maxSide
-    function view(src, W, H, x, y, w, h, maxSide) {
-      const s = Math.min(1, maxSide / Math.max(w, h));
+    function view(src, W, H, x, y, w, h, maxSide, upscale = false) {
+      const s = upscale ? maxSide / Math.max(w, h) : Math.min(1, maxSide / Math.max(w, h));
       const c = document.createElement('canvas');
       c.width = Math.round(w * s); c.height = Math.round(h * s);
       c.getContext('2d').drawImage(src, x, y, w, h, 0, 0, c.width, c.height);
       return c;
     }
+
+    // ---------- MSI (Plessey) barcodes ----------
+    // Belgian packs carry their CNK number as an MSI barcode, which neither the phone's reader
+    // nor zxing-cpp can read, so it is decoded here. MSI: a wide bar then a narrow space to
+    // start; each digit is 4 bits, a bit being a bar and a space (1 = wide-narrow,
+    // 0 = narrow-wide); narrow bar, wide space, narrow bar to stop; the last digit is a
+    // mod-10 check digit. Image lines are read across and down, in both directions.
+    function msiCheckOk(d) {
+      let sum = 0;
+      for (let i = d.length - 2, dbl = true; i >= 0; i--, dbl = !dbl) {
+        let v = +d[i] * (dbl ? 2 : 1);
+        sum += v > 9 ? v - 9 : v;
+      }
+      return (10 - sum % 10) % 10 === +d[d.length - 1];
+    }
+
+    function msiLine(g) {
+      // light/dark with a threshold that follows the local lighting
+      const n = g.length, R = 24, runs = [];
+      let dark = null, len = 0;
+      for (let x = 0; x < n; x++) {
+        let lo = 255, hi = 0;
+        for (let k = Math.max(0, x - R), e = Math.min(n - 1, x + R); k <= e; k += 2) { const v = g[k]; if (v < lo) lo = v; if (v > hi) hi = v; }
+        const d = hi - lo > 40 && g[x] < (hi + lo) / 2;
+        if (d === dark) len++; else { if (dark !== null) runs.push(dark ? len : -len); dark = d; len = 1; }
+      }
+      runs.push(dark ? len : -len);   // dark runs positive, light runs negative
+      for (let i = 1; i < runs.length; i++) {
+        if (runs[i] <= 0) continue;
+        if (-runs[i - 1] < 2.5 * runs[i]) continue;   // the start bar has a quiet zone before it
+        for (let digits = 16; digits >= 6; digits--) {
+          const count = 5 + 8 * digits, end = i + count;
+          if (end > runs.length) continue;
+          if (end < runs.length && -runs[end] < 2 * Math.abs(runs[end - 1])) continue;   // quiet zone after
+          let lo = Infinity, hi = 0;
+          for (let k = i; k < end; k++) { const v = Math.abs(runs[k]); if (v < lo) lo = v; if (v > hi) hi = v; }
+          if (hi < 1.6 * lo || hi > 4.5 * lo) continue;
+          const th = (lo + hi) / 2, wide = k => Math.abs(runs[k]) > th;
+          if (!wide(i) || wide(i + 1)) continue;                                   // start
+          if (wide(end - 3) || !wide(end - 2) || wide(end - 1)) continue;          // stop
+          let out = '', ok = true;
+          for (let d = 0; d < digits && ok; d++) {
+            let v = 0;
+            for (let b = 0; b < 4; b++) {
+              const k = i + 2 + d * 8 + b * 2, bar = wide(k), space = wide(k + 1);
+              if (bar === space) { ok = false; break; }
+              v = v * 2 + (bar ? 1 : 0);
+            }
+            if (v > 9) ok = false; else out += v;
+          }
+          if (ok && msiCheckOk(out)) return out.slice(0, -1);
+        }
+      }
+      return null;
+    }
+
+    const msiReader = {
+      async detect(src, lines = 40) {
+        const W = src.videoWidth || src.width, H = src.videoHeight || src.height;
+        const c = view(src, W, H, 0, 0, W, H, 1600, true), w = c.width, h = c.height;   // small pictures enlarged: thin bars need pixels
+        const px = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data;
+        const grey = i => (px[i] * 299 + px[i + 1] * 587 + px[i + 2] * 114) / 1000;
+        const tryLine = g => msiLine(g) ?? msiLine(g.reverse());
+        for (let k = 1; k < lines; k++) {
+          const y = Math.round(h * k / lines), row = new Uint8Array(w);
+          for (let x = 0; x < w; x++) row[x] = grey((y * w + x) * 4);
+          let v = tryLine(row);
+          const x0 = Math.round(w * k / lines), col = new Uint8Array(h);
+          if (!v) { for (let y2 = 0; y2 < h; y2++) col[y2] = grey((y2 * w + x0) * 4); v = tryLine(col); }
+          if (v) return [{ rawValue: v, format: 'msi' }];
+        }
+        return [];
+      },
+    };
 
     // Read a photo as hard as possible: both readers, the whole picture at a few sizes,
     // then its middle and its quarters (a small code in a big photo).
@@ -314,7 +390,7 @@
       ];
       for (const [fx, fy] of [[0, 0], [1, 0], [0, 1], [1, 1]])
         views.push(['quarter', () => view(image, W, H, fx * W / 2, fy * H / 2, W / 2, H / 2, 2000)]);
-      for (const [name, getDet] of [['phone', getNative], ['built-in', getZxing]]) {
+      for (const [name, getDet] of [['phone', getNative], ['built-in', getZxing], ['MSI', async () => msiReader]]) {
         let det;
         try { det = await getDet(); } catch (e) { log(`${name} reader failed to load (${errText(e)})`); continue; }
         if (!det) { log(`no ${name} reader`); continue; }
@@ -370,6 +446,7 @@
       const readers = [];
       if (native) readers.push(['phone', native, false]);
       if (zxing) readers.push(['built-in', zxing, false], ['built-in', zxing, true]);
+      readers.push(['MSI', msiReader, false]);
       let n = 0, errors = 0, last = '';
       const t0 = Date.now();
       while (scanning) {
@@ -410,7 +487,7 @@
       openForm({ ...data, raw: text });
       if (!data.expiry) {
         scanMsg(data.gtin
-          ? `Read the ${data.kind}: it only holds the product number. Enter the expiry date from the box (or scan the square DataMatrix code, which has it).`
+          ? `Read the ${data.kind}: it only holds the product number, not the expiry date. Type the expiry date printed or stamped on the box. (If the box also has a small square code, scan that instead: it holds the expiry date.)`
           : 'Read a code, but it is not one this app knows. Fill in the details by hand.', true);
       }
     }
