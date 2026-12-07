@@ -62,16 +62,19 @@ async function readPackage(image) {
       }],
     });
   } catch (e) {
+    // The API's own explanation, e.g. "Your credit balance is too low to access the Anthropic API."
+    const detail = (e && e.error && e.error.error && e.error.error.message) || (e && e.message) || String(e);
+    console.error(`[ai] request failed${e && e.status ? ' (HTTP ' + e.status + ')' : ''}: ${detail}`);
     let msg;
-    if (e instanceof Anthropic.AuthenticationError) msg = 'the API key was refused (check ANTHROPIC_API_KEY)';
-    else if (e instanceof Anthropic.PermissionDeniedError) msg = 'the API key may not use this model';
+    if (e instanceof Anthropic.AuthenticationError) msg = 'the API key was refused (check ANTHROPIC_API_KEY in .env)';
+    else if (e instanceof Anthropic.PermissionDeniedError) msg = 'this API key may not use the model: ' + detail;
     else if (e instanceof Anthropic.RateLimitError) msg = 'too many requests just now, try again in a minute';
-    else if (e instanceof Anthropic.BadRequestError) msg = 'the photo was not accepted: ' + e.message;
-    else if (e instanceof Anthropic.APIError && e.status) msg = `the AI service answered with an error (${e.status})`;
-    else if (e instanceof Anthropic.APIConnectionError) msg = 'could not reach the AI service';
-    else msg = e.message;
+    else if (e instanceof Anthropic.APIError && e.status) msg = `Anthropic answered ${e.status}: ${detail}`;
+    else if (e instanceof Anthropic.APIConnectionError) msg = 'could not reach the AI service (api.anthropic.com): ' + detail;
+    else msg = detail;
     throw Object.assign(new Error(msg), { status: 502 });
   }
+  console.log(`[ai] read a photo: stop ${response.stop_reason}, ${response.usage.input_tokens} in / ${response.usage.output_tokens} out tokens`);
   if (response.stop_reason === 'refusal') throw Object.assign(new Error('the AI declined to read this photo'), { status: 422 });
   if (response.stop_reason === 'max_tokens') throw Object.assign(new Error('the AI answer was cut off'), { status: 502 });
   const text = response.content.filter(b => b.type === 'text').map(b => b.text).join('');
