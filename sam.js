@@ -126,6 +126,9 @@ function langs(n) {   // <Fr>…</Fr><Nl>…</Nl>… -> { fr, nl, de, en }
   return o;
 }
 const pick = o => (o && (o.en || o.nl || o.fr || o.de)) || '';
+// A string cut out of the XML keeps the whole chunk it came from in memory (V8 "sliced
+// strings"), which made an import take over 4 GB. Records are copied into fresh strings.
+const detach = v => JSON.parse(JSON.stringify(v));
 
 // Of an element's <Data from=… to=…> versions, the one valid today (else the latest one)
 const TODAY = new Date().toISOString().slice(0, 10);
@@ -161,12 +164,12 @@ function readAmp(xml, index) {
     }
   }
   const a = index.amps.length;
-  index.amps.push({
+  index.amps.push(detach({
     name: pick(langs(kid(d, 'Name'))) || txt(d, 'OfficialName'),
     company: company ? txt(company, 'Denomination') : '',
     form: [...forms].join(', '), route: [...routes].join(', '),
     ingredients, type: txt(d, 'MedicineType'), status: txt(d, 'Status'),
-  });
+  }));
   for (const ampp of kids(amp, 'Ampp')) {
     const pd = current(ampp);
     if (!pd) continue;
@@ -185,8 +188,8 @@ function readAmp(xml, index) {
       if (prev && prev.env === 'P' && dmpp.a.deliveryEnvironment !== 'P') continue;   // public pharmacy first
       const dd = current(dmpp);
       const price = dd && txt(dd, 'Price');
-      index.cnk[dmpp.a.code] = { ...pack, env: dmpp.a.deliveryEnvironment, price: price ? +price : null,
-        reimbursable: dd ? txt(dd, 'Reimbursable') === 'true' : null };
+      index.cnk[detach(dmpp.a.code)] = detach({ ...pack, env: dmpp.a.deliveryEnvironment, price: price ? +price : null,
+        reimbursable: dd ? txt(dd, 'Reimbursable') === 'true' : null });
     }
   }
 }
@@ -197,8 +200,8 @@ function readNonMedicinal(xml, index) {
   if (!code || index.cnk[code]) return;
   const d = current(p);
   if (!d) return;
-  index.cnk[code] = { nonmed: true, name: pick(langs(kid(d, 'Name'))).replace(/\s{2,}/g, ' '),
-    company: pick(langs(kid(d, 'Producer'))), category: txt(d, 'Category') };
+  index.cnk[detach(code)] = detach({ nonmed: true, name: pick(langs(kid(d, 'Name'))).replace(/\s{2,}/g, ' '),
+    company: pick(langs(kid(d, 'Producer'))), category: txt(d, 'Category') });
 }
 
 async function buildIndex(zipFile) {

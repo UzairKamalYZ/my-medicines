@@ -15,31 +15,107 @@ Scan medicine boxes, keep an overview of your medicines, and see every expiry da
 - One dependency (`@anthropic-ai/sdk`, for the AI reading); data stored in JSON files (Docker volume);
   the barcode decoder is vendored in `public/vendor/` (no CDN)
 
-## The medicines list (SAM)
+## Connecting the medicines database (SAM)
 
-The server checks once a day for a new SAM export
-(`www.vas.ehealth.fgov.be/websamcivics/samcivics/`, public, no account needed). When there is one it
-downloads it (~120 MB), reads the medicines and non-medicinal products out of it in the background
-(about 2–3 minutes; the app keeps working), and keeps a compact index in the data volume
-(`sam-index.json`, ~35 MB; ~260 MB of memory once loaded). The first start after installing takes
-those minutes before lookups work. `GET /api/config` shows the state.
+The app looks medicines up in **SAM v2**, Belgium's official medicines list, published by the
+medicines agency FAMHP with eHealth. It's public: **no account, key or sign-up is needed**. The
+server keeps its own copy, so there's nothing to connect to by hand. These steps check that it's
+working.
 
-SAM only knows CNK codes, not EAN/GTIN barcodes: for those, the name search (and the AI reading)
-finds the product. Set `SAM_UPDATE=off` to turn the daily check off.
+### 1. Make sure the server can reach the download site
+
+The server downloads the list from `https://www.vas.ehealth.fgov.be/websamcivics/samcivics/`.
+On len-srv:
+
+```bash
+curl -s https://www.vas.ehealth.fgov.be/websamcivics/samcivics/download/samv2-full-getLastVersion?xsd=6
+```
+
+It should print a number (the latest export version, e.g. `12780`). If it doesn't, the server
+can't reach the site (firewall, DNS or proxy) and the lookup stays off until it can.
+
+### 2. Deploy, then wait 2–3 minutes for the first import
+
+After a deploy (or restart), the server checks for a new export after 15 seconds. The first
+time, it downloads it (~120 MB), reads the medicines out of it in the background (about 2–3
+minutes; the app keeps working meanwhile), and stores an index in the data volume
+(`/data/sam-index.json`, ~35 MB). Follow it in the app log:
+
+```bash
+docker logs -f my-medicines
+```
+
+```
+[sam] downloading export 12780
+[sam] importing
+[sam] loaded: 126701 CNK codes (export 12780)
+[sam] imported export 12780: 20217 medicines, 101421 other products, 126701 CNK codes
+```
+
+### 3. Check it's ready
+
+```bash
+curl -s http://localhost:8052/api/config
+```
+
+`"state":"ready"` means lookups work. `"error"` says what went wrong if an update failed.
+Try a lookup (Colludol, CNK 0894-162) and a search:
+
+```bash
+curl -s http://localhost:8052/api/product/0894162
+```
+
+```bash
+curl -s "http://localhost:8052/api/search?q=dafalgan"
+```
+
+In the app: scan a Belgian box (or type at least 3 letters of a name under **Add**) and the
+product's details and leaflet links appear.
+
+### Keeping it up to date
+
+Nothing to do: the server checks once a day and only downloads when a new export is out. The
+index stays in the data volume across deploys, so a restart doesn't download it again.
+
+| To | Do |
+|---|---|
+| Force a fresh download | `docker exec my-medicines rm /data/sam-meta.json /data/sam-index.json && systemctl --user restart my-medicines` |
+| Turn the daily check off | add `SAM_UPDATE: "off"` under `environment:` in `docker-compose.yml` |
+| See when it last checked / imported | `curl -s http://localhost:8052/api/config` (`checkedAt`, `importedAt`, `version`) |
+
+It uses about 300 MB of memory once loaded, and about 350 MB at most while importing.
+
+### What it can and can't find
+
+- **CNK codes** (the Belgian pharmacy number, printed like `0894-162`): looked up directly, for
+  medicines and non-medicinal pharmacy products.
+- **EAN/GTIN barcodes and DataMatrix product numbers**: not in SAM. Type the name (or use the AI
+  reading) and pick the product from the suggestions; the app remembers the name for that
+  barcode next time.
+- **Expiry dates and lots** are never in a database (they differ per box): they come from the
+  box's DataMatrix code, the AI reading, or you.
 
 ## Reading boxes with AI (optional)
 
-Off until the server has an Anthropic API key. On len-srv, in `~/apps/my-medicines`:
+Off until the server has an Anthropic API key (the medicines database above doesn't need one).
 
-```bash
-echo 'ANTHROPIC_API_KEY=sk-ant-...' > .env && chmod 600 .env
-systemctl --user restart my-medicines
-```
+1. Create a key at [console.anthropic.com](https://console.anthropic.com) → **API keys**.
+2. On len-srv, put it in a `.env` file next to `docker-compose.yml` and restart:
 
-`.env` is ignored by git, so deploys leave it alone. Get a key at console.anthropic.com
-(API keys). Each photo is one request to Claude Opus 5.5: roughly one to two cents. The photo
-(downscaled to 1600 px) is sent to Anthropic; nothing else is. The button then appears under
-**Add**, and a scanned code without an expiry date gets it read from the same photo.
+   ```bash
+   cd ~/apps/my-medicines && echo 'ANTHROPIC_API_KEY=sk-ant-...' > .env && chmod 600 .env
+   ```
+
+   ```bash
+   systemctl --user restart my-medicines
+   ```
+
+3. Check: `curl -s http://localhost:8052/api/config` shows `"ai":true`, and **🤖 Read the box with
+   AI** appears under **Add**.
+
+`.env` is ignored by git, so deploys leave it alone. Each photo is one request to Claude Opus 5.5:
+a few cents at most. Only the photo (downscaled to 1600 px) is sent to Anthropic. A scanned code
+without an expiry date gets it read from the same photo automatically.
 
 ## Run locally
 
