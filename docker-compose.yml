@@ -12,9 +12,13 @@ services:
       # only reachable locally; Cloudflare Tunnel exposes it
       - "127.0.0.1:${MEDICINES_PORT:-8052}:3000"
     environment:
-      # Optional: turns on "Read the box with AI". Put ANTHROPIC_API_KEY=... in a .env file
-      # next to this file (never committed). Without it the app works, without AI reading.
+      # Optional: turns on "Read the box with AI". Put ONE of these in a .env file next to
+      # this file (never committed); without either the app works, without AI reading.
+      #   CLAUDE_CODE_OAUTH_TOKEN  from `claude setup-token`: uses your Claude subscription
+      #   ANTHROPIC_API_KEY        an API key: billed as API usage
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      AI_MODEL: ${AI_MODEL:-}
     volumes:
       - medicines-data:/data
 

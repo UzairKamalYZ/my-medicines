@@ -86,7 +86,7 @@ const server = http.createServer(async (req, res) => {
   try {
     if (url === '/api/health') return send(res, 200, { ok: true });
 
-    if (url === '/api/config') return send(res, 200, { ai: ai.enabled(), sam: sam.status() });
+    if (url === '/api/config') return send(res, 200, { ai: ai.enabled(), aiVia: ai.provider(), sam: sam.status() });
 
     // Everything the official list knows about a CNK code
     const pm = url.match(/^\/api\/product\/(\d{7})$/);

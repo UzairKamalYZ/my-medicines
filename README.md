@@ -12,7 +12,7 @@ Scan medicine boxes, keep an overview of your medicines, and see every expiry da
   needs a prescription, price and links to the official leaflet and the BCFI/CBIP page
 - **Optional: reads the box with AI** (Claude, Anthropic's API) from a photo: name, strength, expiry
   date (also faint stamped ones) and lot, for boxes whose barcode doesn't hold the expiry date
-- One dependency (`@anthropic-ai/sdk`, for the AI reading); data stored in JSON files (Docker volume);
+- Dependencies only for the AI reading (Claude Code and `@anthropic-ai/sdk`); data stored in JSON files (Docker volume);
   the barcode decoder is vendored in `public/vendor/` (no CDN)
 
 ## Connecting the medicines database (SAM)
@@ -97,32 +97,56 @@ It uses about 300 MB of memory once loaded, and about 350 MB at most while impor
 
 ## Reading boxes with AI (optional)
 
-Off until the server has an Anthropic API key (the medicines database above doesn't need one).
+Off until the server can reach Claude. Two ways; use **one**:
 
-1. Create a key at [console.anthropic.com](https://console.anthropic.com) → **API keys**.
-2. On len-srv, put it in a `.env` file next to `docker-compose.yml` and restart:
+### A. With your Claude subscription (Claude Code) — recommended
+
+The image includes Claude Code, which runs on your Claude Pro/Max subscription: no API credit
+needed. Photos count towards your subscription's usage limits.
+
+1. On any computer where Claude Code is installed and you can open a browser (len-srv works),
+   create a long-lived token for it:
 
    ```bash
-   cd ~/apps/my-medicines && echo 'ANTHROPIC_API_KEY=sk-ant-...' > .env && chmod 600 .env
+   claude setup-token
    ```
+
+   Sign in when it asks, and copy the token it prints (`sk-ant-oat01-…`).
+2. On len-srv, in the folder the app is deployed from (`/opt/my-medicines` with the old root
+   timer, `~/apps/my-medicines` with the user service), put it in `.env`:
 
    ```bash
-   systemctl --user restart my-medicines
+   echo 'CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-...' | sudo tee .env >/dev/null && sudo chmod 600 .env
    ```
 
-3. Check: `curl -s http://localhost:8052/api/config` shows `"ai":true`, and **🤖 Read the box with
-   AI** appears under **Add**.
+3. Recreate the container so it reads `.env`, from that same folder:
 
-`.env` is ignored by git, so deploys leave it alone. Each photo is one request to Claude Opus 5.5:
-a few cents at most. Only the photo (downscaled to 1600 px) is sent to Anthropic. A scanned code
-without an expiry date gets it read from the same photo automatically.
+   ```bash
+   sudo docker compose up -d
+   ```
+
+4. Check: `curl -s http://localhost:8052/api/config` shows `"ai":true,"aiVia":"claude-code"`.
+
+The token is valid for a year; when it expires, the app's message says Claude Code is not
+logged in: run `claude setup-token` again and replace it in `.env`.
+
+### B. With an Anthropic API key
+
+Billed as API usage (prepaid credit at console.anthropic.com → Billing; a few cents per photo).
+Create a key under **API keys**, then do steps 2–4 above with `ANTHROPIC_API_KEY=sk-ant-...`
+instead (`"aiVia":"api"`). If both are set, the subscription token is used.
+
+Either way: `.env` is ignored by git, so deploys leave it alone. Only the photo (downscaled to
+1600 px) is sent to Anthropic. Claude can only open that photo: it has no other tool or file.
+`AI_MODEL` in `.env` picks another model. The app log shows each reading and, when one fails,
+why: `sudo docker logs my-medicines 2>&1 | grep '\[ai\]'`.
 
 ## Run locally
 
 ```bash
 npm ci
 node server.js          # http://localhost:3000
-ANTHROPIC_API_KEY=sk-ant-... node server.js   # with AI reading
+CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-... node server.js   # with AI reading (or ANTHROPIC_API_KEY=...)
 ```
 
 ## Deploy on len-srv

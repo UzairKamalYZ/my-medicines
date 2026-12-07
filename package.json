@@ -8,6 +8,7 @@
     "start": "node server.js"
   },
   "dependencies": {
+    "@anthropic-ai/claude-code": "2.1.337",
     "@anthropic-ai/sdk": "^1.17.0"
   }
 }

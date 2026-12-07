@@ -1,12 +1,21 @@
-// ai.js — read a photo of a medicine box with Claude (Anthropic's API): name, strength,
-// expiry date, lot, and the codes printed on it. Used when the box's barcode doesn't hold
-// the expiry date, or the box has no code the app can read.
+// ai.js — read a photo of a medicine box with Claude: name, strength, expiry date, lot, and
+// the codes printed on it. Used when the box's barcode doesn't hold the expiry date, or the
+// box has no code the app can read.
 //
-// Needs ANTHROPIC_API_KEY in the environment; without it the feature is simply off.
+// Two ways to reach Claude, whichever is set up (the first wins):
+//   CLAUDE_CODE_OAUTH_TOKEN  runs Claude Code (`claude -p`, bundled in the image), on your
+//                            Claude subscription; the token comes from `claude setup-token`
+//   ANTHROPIC_API_KEY        calls Anthropic's API with the SDK, billed as API usage
+// With neither, the feature is simply off.
 
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { execFile } = require('child_process');
 const Anthropic = require('@anthropic-ai/sdk').default;
 
 const MODEL = process.env.AI_MODEL || 'claude-opus-5-5';
+const provider = () => (process.env.CLAUDE_CODE_OAUTH_TOKEN ? 'claude-code' : process.env.ANTHROPIC_API_KEY ? 'api' : null);
 
 const SCHEMA = {
   type: 'object',
@@ -29,20 +38,76 @@ const SCHEMA = {
 
 const SYSTEM = `You read photos of medicine packages for a personal medicine-cabinet app, so the user does not have to type what is printed on the box.
 
-Read only what is actually printed and visible. Leave a field empty rather than guess; the user checks every field before saving.
+Read only what is actually printed and visible; never invent a value that isn't on the box. The user checks every field before saving.
 
-Expiry date: look for EXP, Exp., Exp. date, EXP:, vervaldatum, houdbaar tot, verw. tot, à utiliser avant, date de péremption, verwendbar bis. It is often printed or blind-embossed (stamped into the cardboard without ink, so only visible as a faint relief) next to the lot number, sometimes on a flap or the bottom of the box. Formats like MM/YYYY, MM-YY, MM.YYYY or YYYY-MM mean the end of that month: give YYYY-MM. Give YYYY-MM-DD only when a day is printed. A two-digit year is 20YY. If some digits are unreadable, leave expiry empty and say so in notes.
+Expiry date: look for EXP, Exp., Exp. date, EXP:, vervaldatum, houdbaar tot, verw. tot, à utiliser avant, date de péremption, verwendbar bis. It is often printed or blind-embossed (stamped into the cardboard without ink, so only visible as a faint relief) next to the lot number, sometimes on a flap or the bottom of the box. Formats like MM/YYYY, MM-YY, MM.YYYY or YYYY-MM mean the end of that month: give YYYY-MM. Give YYYY-MM-DD only when a day is printed. A two-digit year is 20YY. If you can make out the date but some digits are uncertain (faint embossing), still give your best reading in expiry and expiryAsPrinted, and say which digits are uncertain in notes; the user will compare it with the box. Leave expiry empty only when you cannot make out a date at all. The same goes for the lot.
 
 Lot: look for Lot, LOT, Ch.-B., Batch, Partij.
 
 CNK: Belgian pharmacy code, 7 digits, usually printed like 1234-567 under a barcode or after "CNK". Give the 7 digits without the dash.`;
 
 let client = null;
-const enabled = () => !!process.env.ANTHROPIC_API_KEY;
+const enabled = () => !!provider();
+const fail = (msg, status = 502) => Object.assign(new Error(msg), { status });
 
 // image: { mediaType: 'image/jpeg' | 'image/png' | 'image/webp', data: base64 }
 async function readPackage(image) {
-  if (!enabled()) throw Object.assign(new Error('AI reading is not set up on this server (no ANTHROPIC_API_KEY)'), { status: 503 });
+  const p = provider();
+  if (!p) throw fail('AI reading is not set up on this server (no CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY)', 503);
+  return p === 'claude-code' ? readWithClaudeCode(image) : readWithApi(image);
+}
+
+// ---------- Claude Code, on the Claude subscription ----------
+const CLAUDE_BIN = process.env.CLAUDE_BIN ||
+  [path.join(__dirname, 'node_modules', '.bin', 'claude')].find(f => fs.existsSync(f)) || 'claude';
+
+function readWithClaudeCode(image) {
+  const ext = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }[image.mediaType] || 'jpg';
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'medread-'));
+  const photo = `photo.${ext}`;
+  fs.writeFileSync(path.join(dir, photo), Buffer.from(image.data, 'base64'));
+  // Its own home (the app's user may have none) and no API key, so the subscription token is used
+  const home = path.join(os.tmpdir(), 'claude-home');
+  fs.mkdirSync(home, { recursive: true });
+  const env = { ...process.env, HOME: home };
+  delete env.ANTHROPIC_API_KEY;
+  const args = [
+    '-p', `Open the photo ./${photo} with the Read tool and read the medicine package in it.`,
+    '--output-format', 'json',
+    '--json-schema', JSON.stringify(SCHEMA),
+    '--system-prompt', SYSTEM + '\n\nThe photo is the file named in the request: open it with the Read tool, then answer.',
+    '--tools', 'Read', '--allowedTools', 'Read',   // it can only look at files in this folder: the photo
+    '--no-session-persistence', '--strict-mcp-config', '--disable-slash-commands',
+  ];
+  if (process.env.AI_MODEL) args.push('--model', process.env.AI_MODEL);
+  return new Promise((resolve, reject) => {
+    execFile(CLAUDE_BIN, args, { cwd: dir, env, timeout: 120000, maxBuffer: 20e6 }, (err, stdout, stderr) => {
+      fs.rm(dir, { recursive: true, force: true }, () => {});
+      let out = null;
+      try { out = JSON.parse(stdout); } catch { /* not JSON: an error before it started */ }
+      if (!out) {
+        const detail = (err && err.code === 'ENOENT') ? `Claude Code not found (${CLAUDE_BIN})`
+          : (err && err.killed) ? 'Claude Code took too long (over 2 minutes)'
+          : (stderr || stdout || (err && err.message) || 'no answer').trim().split('\n').slice(-3).join(' ');
+        console.error('[ai] Claude Code failed: ' + detail);
+        return reject(fail('Claude Code failed: ' + detail));
+      }
+      console.log(`[ai] read a photo with Claude Code: ${out.subtype}, ${out.num_turns} turns, ${Math.round((out.duration_ms || 0) / 1000)} s`);
+      if (out.is_error || out.subtype !== 'success') {
+        const detail = String(out.result || (Array.isArray(out.errors) && out.errors.join(' ')) || out.subtype || 'error');
+        console.error('[ai] Claude Code answered with an error: ' + detail);
+        return reject(fail(/log ?in|auth|token|401/i.test(detail)
+          ? 'Claude Code is not logged in (check CLAUDE_CODE_OAUTH_TOKEN in .env): ' + detail
+          : 'Claude Code: ' + detail));
+      }
+      if (out.structured_output && typeof out.structured_output === 'object') return resolve(out.structured_output);
+      try { resolve(JSON.parse(out.result)); } catch { reject(fail('the AI answer could not be read')); }
+    });
+  });
+}
+
+// ---------- Anthropic's API, with an API key ----------
+async function readWithApi(image) {
   client ||= new Anthropic();
   let response;
   try {
@@ -82,4 +147,4 @@ async function readPackage(image) {
   catch { throw Object.assign(new Error('the AI answer could not be read'), { status: 502 }); }
 }
 
-module.exports = { readPackage, enabled, MODEL };
+module.exports = { readPackage, enabled, provider, MODEL };
