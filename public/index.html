@@ -40,7 +40,11 @@
     .empty { text-align:center; color:var(--muted); padding:40px 0; }
     .hidden { display:none; }
     .small { font-size:12px; color:var(--muted); word-break:break-all; }
-    #scanMsg { word-break:normal; font-size:13px; margin-bottom:8px; }
+    #scanMsg { word-break:normal; font-size:15px; color:var(--text); background:#fff; border-left:4px solid var(--brand);
+               border-radius:8px; padding:10px 12px; margin-bottom:10px; }
+    #scanMsg.warn { border-left-color:var(--red); background:var(--red-bg); }
+    #scanDiag { margin:-4px 0 10px; }
+    #scanDiag:empty { display:none; }
     #scanMsg:empty { display:none; }
   </style>
 </head>
@@ -62,7 +66,8 @@
     <!-- Scan / add -->
     <section id="view-scan" class="hidden">
       <div id="reader" class="hidden"><video id="video" playsinline muted></video><div class="aim"></div></div>
-      <div id="scanMsg" class="small" role="status" aria-live="polite"></div>
+      <div id="scanMsg" role="status" aria-live="polite"></div>
+      <div id="scanDiag" class="small"></div>
       <button class="btn" id="scanBtn">📷 Scan medicine box</button>
       <button class="btn secondary" id="photoBtn">🖼️ Scan from a photo</button>
       <input id="photoInput" type="file" accept="image/*" capture="environment" hidden>
@@ -254,34 +259,75 @@
     // Every code found on medicine packs: DataMatrix (GS1 / PPN), the EAN/UPC product
     // barcode, GS1-128 and PZN (Code 39) barcodes, and QR codes.
     const FORMATS = ['data_matrix', 'qr_code', 'ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39', 'itf'];
-    const scanMsg = text => { $('scanMsg').textContent = text; };
+    const scanMsg = (text, warn = false) => { $('scanMsg').textContent = text; $('scanMsg').classList.toggle('warn', warn); };
+    const scanDiag = text => { $('scanDiag').textContent = text; };
     const sleep = ms => new Promise(r => setTimeout(r, ms));
-    let detectorPromise = null, stream = null, scanning = false;
+    let stream = null, scanning = false;
 
-    function getDetector() {
-      return detectorPromise ||= (async () => {
-        if ('BarcodeDetector' in window) {
-          try {
-            const supported = await BarcodeDetector.getSupportedFormats();
-            if (supported.includes('data_matrix'))
-              return new BarcodeDetector({ formats: FORMATS.filter(f => supported.includes(f)) });
-          } catch { /* fall back to the bundled decoder */ }
-        }
-        BarcodeDetectionAPI.setZXingModuleOverrides({
-          locateFile: (path, prefix) => path.endsWith('.wasm') ? 'vendor/zxing_reader.wasm' : prefix + path,
-        });
-        return new BarcodeDetectionAPI.BarcodeDetector({ formats: FORMATS });
+    // Two readers: the phone's own (if it has one) and the bundled zxing-cpp one. The phone's
+    // own can claim DataMatrix support yet never find anything (Android without the Google Play
+    // services barcode module), so the bundled one is always tried as well.
+    let nativePromise = null, zxingPromise = null;
+    function getNative() {
+      return nativePromise ||= (async () => {
+        if (!('BarcodeDetector' in window)) return null;
+        try {
+          const supported = await BarcodeDetector.getSupportedFormats();
+          const formats = FORMATS.filter(f => supported.includes(f));
+          return formats.length ? new BarcodeDetector({ formats }) : null;
+        } catch { return null; }
       })();
     }
+    function getZxing() {
+      if (!zxingPromise) {
+        zxingPromise = (async () => {
+          BarcodeDetectionAPI.setZXingModuleOverrides({
+            locateFile: (path, prefix) => path.endsWith('.wasm') ? 'vendor/zxing_reader.wasm' : prefix + path,
+          });
+          await BarcodeDetectionAPI.prepareZXingModule({ fireImmediately: true });
+          return new BarcodeDetectionAPI.BarcodeDetector({ formats: FORMATS });
+        })();
+        zxingPromise.catch(() => { zxingPromise = null; });   // try loading again next time
+      }
+      return zxingPromise;
+    }
+    const errText = e => (e && (e.name ? e.name + ': ' : '') + (e.message || e)) || String(e);
 
-    // Several codes in view (DataMatrix and barcode side by side): take the one with the most in it
-    function bestCode(codes) {
-      const scored = codes.map(c => {
-        const d = parseCode(c.rawValue, c.format);
-        return { c, score: (d.expiry ? 4 : 0) + (d.batch ? 2 : 0) + (d.gtin ? 1 : 0) };
-      });
-      scored.sort((a, b) => b.score - a.score);
-      return scored[0].c;
+    // A copy of part of an image, scaled so its longer side is at most maxSide
+    function view(src, W, H, x, y, w, h, maxSide) {
+      const s = Math.min(1, maxSide / Math.max(w, h));
+      const c = document.createElement('canvas');
+      c.width = Math.round(w * s); c.height = Math.round(h * s);
+      c.getContext('2d').drawImage(src, x, y, w, h, 0, 0, c.width, c.height);
+      return c;
+    }
+
+    // Read a photo as hard as possible: both readers, the whole picture at a few sizes,
+    // then its middle and its quarters (a small code in a big photo).
+    async function detectPhoto(image, log) {
+      const W = image.width, H = image.height;
+      const views = [
+        ['whole', () => image],
+        ['whole 2000px', () => view(image, W, H, 0, 0, W, H, 2000)],
+        ['whole 1200px', () => view(image, W, H, 0, 0, W, H, 1200)],
+        ['middle', () => view(image, W, H, W / 4, H / 4, W / 2, H / 2, 2000)],
+      ];
+      for (const [fx, fy] of [[0, 0], [1, 0], [0, 1], [1, 1]])
+        views.push(['quarter', () => view(image, W, H, fx * W / 2, fy * H / 2, W / 2, H / 2, 2000)]);
+      for (const [name, getDet] of [['phone', getNative], ['built-in', getZxing]]) {
+        let det;
+        try { det = await getDet(); } catch (e) { log(`${name} reader failed to load (${errText(e)})`); continue; }
+        if (!det) { log(`no ${name} reader`); continue; }
+        let errors = 0, last = '';
+        for (const [vname, make] of views) {
+          try {
+            const codes = await det.detect(make());
+            if (codes.length) { log(`${name} reader found it (${vname})`); return codes; }
+          } catch (e) { errors++; last = errText(e); }
+        }
+        log(`${name} reader: nothing found` + (errors ? ` (${errors} errors, last: ${last})` : ''));
+      }
+      return [];
     }
 
     function stopScanner() {
@@ -296,9 +342,10 @@
     async function startScanner() {
       if (scanning) return;
       $('form').classList.add('hidden');
+      scanDiag('');
       if (!navigator.mediaDevices?.getUserMedia) throw new Error('this browser has no camera access (the page must be opened over https)');
       scanMsg('Starting the camera…');
-      const detector = getDetector();   // loads while the camera starts
+      getNative(); getZxing().catch(() => {});   // load while the camera starts
       stream = await navigator.mediaDevices.getUserMedia({
         audio: false,
         video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
@@ -314,21 +361,48 @@
       await video.play();
       scanning = true;
       scanMsg('Hold the code inside the frame, about 10–15 cm away, until it is sharp.');
-      const det = await detector;
+      const native = await getNative();
+      let zxing = null, zxingErr = '';
+      try { zxing = await getZxing(); } catch (e) { zxingErr = errText(e); }
+      if (!native && !zxing) throw new Error('no barcode reader could be loaded (' + zxingErr + ')');
+      // Take turns: the phone's reader on the whole picture, the built-in one on the whole
+      // picture and on the part inside the frame at full resolution.
+      const readers = [];
+      if (native) readers.push(['phone', native, false]);
+      if (zxing) readers.push(['built-in', zxing, false], ['built-in', zxing, true]);
+      let n = 0, errors = 0, last = '';
+      const t0 = Date.now();
       while (scanning) {
-        if (video.readyState >= 2) {
+        if (video.readyState >= 2 && video.videoWidth) {
+          const [name, det, crop] = readers[n++ % readers.length];
+          const W = video.videoWidth, H = video.videoHeight;
           let codes = [];
-          try { codes = await det.detect(video); } catch { /* a frame that couldn't be read */ }
+          try { codes = await det.detect(crop ? view(video, W, H, W * .08, H * .2, W * .84, H * .6, 4000) : video); }
+          catch (e) { errors++; last = errText(e); }
           if (scanning && codes.length) {
             const code = bestCode(codes);
             stopScanner();
+            scanDiag(`Read by the ${name} reader.`);
             if (navigator.vibrate) navigator.vibrate(80);
             onScanned(code.rawValue, code.format);
             return;
           }
+          if (scanning) scanDiag(`Camera ${W}×${H} · readers: ${readers.map(r => r[0]).filter((v, i, a) => a.indexOf(v) === i).join(' + ')}` +
+            ` · ${Math.round((Date.now() - t0) / 1000)} s` + (errors ? ` · ${errors} errors (${last})` : '') +
+            (zxingErr ? ` · built-in reader failed to load: ${zxingErr}` : ''));
         }
-        await sleep(100);
+        await sleep(60);
       }
+    }
+
+    // Several codes in view (DataMatrix and barcode side by side): take the one with the most in it
+    function bestCode(codes) {
+      const scored = codes.map(c => {
+        const d = parseCode(c.rawValue, c.format);
+        return { c, score: (d.expiry ? 4 : 0) + (d.batch ? 2 : 0) + (d.gtin ? 1 : 0) };
+      });
+      scored.sort((a, b) => b.score - a.score);
+      return scored[0].c;
     }
 
     function onScanned(text, format) {
@@ -337,7 +411,7 @@
       if (!data.expiry) {
         scanMsg(data.gtin
           ? `Read the ${data.kind}: it only holds the product number. Enter the expiry date from the box (or scan the square DataMatrix code, which has it).`
-          : 'Read a code, but it is not one this app knows. Fill in the details by hand.');
+          : 'Read a code, but it is not one this app knows. Fill in the details by hand.', true);
       }
     }
 
@@ -357,7 +431,7 @@
 
     $('scanBtn').onclick = () => startScanner().catch(err => {
       stopScanner();
-      alert('Camera error: ' + (err.message || err) + '\n\nYou can use "Scan from a photo" instead.');
+      scanMsg('Camera error: ' + errText(err) + '. You can use "Scan from a photo" instead.', true);
     });
 
     // A photo taken with the camera app is sharp and in focus: the fallback for codes
@@ -369,15 +443,21 @@
       if (!file) return;
       $('form').classList.add('hidden');
       scanMsg('Reading the photo…');
+      scanDiag('');
+      const log = [];
       try {
-        const [det, image] = await Promise.all([getDetector(), createImageBitmap(file)]);
-        const codes = await det.detect(image);
+        const image = await createImageBitmap(file, { imageOrientation: 'from-image' }).catch(() => createImageBitmap(file));
+        log.push(`photo ${image.width}×${image.height}`);
+        const codes = await detectPhoto(image, t => log.push(t));
+        scanDiag(log.join(' · '));
         if (!codes.length) throw new Error('none');
         const code = bestCode(codes);
         scanMsg('');
         onScanned(code.rawValue, code.format);
-      } catch {
-        scanMsg('No code found in that photo. Take it closer, sharp and straight on, with the code filling much of the picture.');
+      } catch (e) {
+        if (e.message !== 'none') log.push(errText(e));
+        scanDiag(log.join(' · '));
+        scanMsg('No code found in that photo. Take it closer, sharp and straight on, with the code filling much of the picture.', true);
       }
     };
 
