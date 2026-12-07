@@ -15,6 +15,22 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
+// The container starts as root only to make sure the data folder belongs to the app's user
+// (a Docker volume created by an older image can belong to root, so nothing could be saved),
+// then drops root for good before doing anything else.
+if (process.env.RUN_AS && process.getuid && process.getuid() === 0) {
+  const user = process.env.RUN_AS;
+  const { execFileSync } = require('child_process');
+  const uid = +execFileSync('id', ['-u', user]).toString(), gid = +execFileSync('id', ['-g', user]).toString();
+  try { execFileSync('chown', ['-R', `${uid}:${gid}`, DATA_DIR]); }
+  catch (e) { console.error(`could not give ${DATA_DIR} to ${user}: ${e.message}`); }
+  process.initgroups(user, gid);
+  process.setgid(gid);
+  process.setuid(uid);
+}
+// A failed background job is logged, never fatal
+process.on('unhandledRejection', e => console.error('unhandled:', e));
+
 // Belgium's official medicines list, for looking up scanned CNK codes and names
 const sam = createSam(DATA_DIR);
 sam.start();

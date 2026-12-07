@@ -283,7 +283,11 @@ function createSam(dataDir, log = console.log) {
     });
   }
 
-  const saveMeta = () => fs.writeFileSync(metaFile, JSON.stringify(status));
+  // Never throws: a failed save must not take the app down (it runs from a timer)
+  const saveMeta = () => {
+    try { fs.writeFileSync(metaFile, JSON.stringify(status)); }
+    catch (e) { log('[sam] could not save its state: ' + e.message); }
+  };
 
   async function download(version, file) {
     const res = await fetch(`${SAM_URL}/samv2-download?type=FULL&xsd=${SAM_XSD}&version=${encodeURIComponent(version)}`);
@@ -339,8 +343,9 @@ function createSam(dataDir, log = console.log) {
   function start() {
     load();
     if (process.env.SAM_UPDATE === 'off') return;
-    setTimeout(() => update(), 15000).unref();          // shortly after start
-    setInterval(() => update(), CHECK_EVERY_MS).unref();
+    const run = () => update().catch(e => log('[sam] update failed: ' + e.message));
+    setTimeout(run, 15000).unref();          // shortly after start
+    setInterval(run, CHECK_EVERY_MS).unref();
   }
 
   return { start, update, describe, search, status: () => ({ ...status, busy }) };

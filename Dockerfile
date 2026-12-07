@@ -5,8 +5,8 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY server.js sam.js ai.js ./
 COPY public ./public
-ENV PORT=3000 DATA_DIR=/data
+# Starts as root only to take over /data, then runs as the user `node` (see server.js)
+ENV PORT=3000 DATA_DIR=/data RUN_AS=node
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=3s CMD wget -qO- http://localhost:3000/api/health || exit 1
-USER node
 CMD ["node", "server.js"]
