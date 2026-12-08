@@ -19,12 +19,15 @@ fs.mkdirSync(DATA_DIR, { recursive: true });
 // (a Docker volume created by an older image can belong to root, so nothing could be saved),
 // then drops root for good before doing anything else.
 if (process.env.RUN_AS && process.getuid && process.getuid() === 0) {
+  // RUN_AS is a user name, or uid:gid (e.g. the server user whose Claude Code login is mounted in)
   const user = process.env.RUN_AS;
   const { execFileSync } = require('child_process');
-  const uid = +execFileSync('id', ['-u', user]).toString(), gid = +execFileSync('id', ['-g', user]).toString();
+  const ids = /^(\d+):(\d+)$/.exec(user);
+  const uid = ids ? +ids[1] : +execFileSync('id', ['-u', user]).toString();
+  const gid = ids ? +ids[2] : +execFileSync('id', ['-g', user]).toString();
   try { execFileSync('chown', ['-R', `${uid}:${gid}`, DATA_DIR]); }
   catch (e) { console.error(`could not give ${DATA_DIR} to ${user}: ${e.message}`); }
-  process.initgroups(user, gid);
+  if (ids) process.setgroups([gid]); else process.initgroups(user, gid);
   process.setgid(gid);
   process.setuid(uid);
 }

@@ -2,3 +2,4 @@ deployment/.logs/
 node_modules/
 data/
 .env
+docker-compose.override.yml

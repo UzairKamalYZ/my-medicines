@@ -116,7 +116,42 @@ not what you pay after reimbursement, and without pharmacy discounts.
 
 ## Reading boxes with AI (optional)
 
-Off until the server can reach Claude. Two ways; use **one**:
+Off until the server can reach Claude. Three ways; use **one**:
+
+### A0. With the Claude Code already logged in on the server — simplest
+
+If `claude` is installed on len-srv and logged in with your Claude Pro/Max account, the app can
+use that login: its folder (`~/.claude`) is mounted into the container, and the app runs as
+your server user so it can read it. No token to copy, and it stays logged in as long as
+`claude` on the server does.
+
+1. As your normal user (not root) on len-srv, check the login works there:
+
+   ```bash
+   claude -p "Reply with just OK"
+   ```
+
+   It must answer `OK`. "Credit balance is too low" means `claude` is logged in with an API
+   (Console) account: run `claude`, type `/login`, and choose your Claude subscription account.
+2. Create `docker-compose.override.yml` next to `docker-compose.yml` (Docker Compose reads it
+   by itself; git ignores it, so deploys keep it):
+
+   ```bash
+   cat <<EOF | sudo tee /opt/my-medicines/docker-compose.override.yml
+   services:
+     medicines:
+       environment:
+         CLAUDE_CONFIG: /claude
+         RUN_AS: "$(id -u):$(id -g)"
+       volumes:
+         - $HOME/.claude:/claude
+   EOF
+   ```
+
+3. `cd /opt/my-medicines && sudo docker compose up -d`
+4. Check: `curl -s http://localhost:8052/api/config` shows `"ai":true,"aiVia":"claude-cli"`.
+
+This login wins over a token or API key in `.env`.
 
 ### A. With your Claude subscription (Claude Code) — recommended
 

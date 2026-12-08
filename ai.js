@@ -2,7 +2,10 @@
 // the codes printed on it. Used when the box's barcode doesn't hold the expiry date, or the
 // box has no code the app can read.
 //
-// Two ways to reach Claude, whichever is set up (the first wins):
+// Three ways to reach Claude, whichever is set up (the first wins):
+//   CLAUDE_CONFIG            folder (inside the container) holding the server's own Claude Code
+//                            login: the host's ~/.claude mounted in. Runs Claude Code on the
+//                            account you logged in with `claude` on the server.
 //   CLAUDE_CODE_OAUTH_TOKEN  runs Claude Code (`claude -p`, bundled in the image), on your
 //                            Claude subscription; the token comes from `claude setup-token`
 //   ANTHROPIC_API_KEY        calls Anthropic's API with the SDK, billed as API usage
@@ -15,7 +18,10 @@ const { execFile } = require('child_process');
 const Anthropic = require('@anthropic-ai/sdk').default;
 
 const MODEL = process.env.AI_MODEL || 'claude-opus-5-5';
-const provider = () => (process.env.CLAUDE_CODE_OAUTH_TOKEN ? 'claude-code' : process.env.ANTHROPIC_API_KEY ? 'api' : null);
+const CLAUDE_CONFIG = process.env.CLAUDE_CONFIG || '';
+const hostLogin = () => !!CLAUDE_CONFIG && fs.existsSync(path.join(CLAUDE_CONFIG, '.credentials.json'));
+const provider = () => (hostLogin() ? 'claude-cli' : process.env.CLAUDE_CODE_OAUTH_TOKEN ? 'claude-code'
+  : process.env.ANTHROPIC_API_KEY ? 'api' : null);
 
 const SCHEMA = {
   type: 'object',
@@ -53,15 +59,15 @@ const fail = (msg, status = 502) => Object.assign(new Error(msg), { status });
 // image: { mediaType: 'image/jpeg' | 'image/png' | 'image/webp', data: base64 }
 async function readPackage(image) {
   const p = provider();
-  if (!p) throw fail('AI reading is not set up on this server (no CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY)', 503);
-  return p === 'claude-code' ? readWithClaudeCode(image) : readWithApi(image);
+  if (!p) throw fail('AI reading is not set up on this server (no Claude login, CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY)', 503);
+  return p === 'api' ? readWithApi(image) : readWithClaudeCode(image, p === 'claude-cli');
 }
 
 // ---------- Claude Code, on the Claude subscription ----------
 const CLAUDE_BIN = process.env.CLAUDE_BIN ||
   [path.join(__dirname, 'node_modules', '.bin', 'claude')].find(f => fs.existsSync(f)) || 'claude';
 
-function readWithClaudeCode(image) {
+function readWithClaudeCode(image, useHostLogin) {
   const ext = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }[image.mediaType] || 'jpg';
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'medread-'));
   const photo = `photo.${ext}`;
@@ -71,6 +77,8 @@ function readWithClaudeCode(image) {
   fs.mkdirSync(home, { recursive: true });
   const env = { ...process.env, HOME: home };
   delete env.ANTHROPIC_API_KEY;
+  // The server's own login: Claude Code reads (and refreshes) .credentials.json in this folder
+  if (useHostLogin) { env.CLAUDE_CONFIG_DIR = CLAUDE_CONFIG; delete env.CLAUDE_CODE_OAUTH_TOKEN; }
   const args = [
     '-p', `Open the photo ./${photo} with the Read tool and read the medicine package in it.`,
     '--output-format', 'json',
@@ -97,7 +105,8 @@ function readWithClaudeCode(image) {
         const detail = String(out.result || (Array.isArray(out.errors) && out.errors.join(' ')) || out.subtype || 'error');
         console.error('[ai] Claude Code answered with an error: ' + detail);
         return reject(fail(/log ?in|auth|token|401/i.test(detail)
-          ? 'Claude Code is not logged in (check CLAUDE_CODE_OAUTH_TOKEN in .env): ' + detail
+          ? (useHostLogin ? 'Claude Code on the server is not logged in (run `claude` there and log in): '
+            : 'Claude Code is not logged in (check CLAUDE_CODE_OAUTH_TOKEN in .env): ') + detail
           : 'Claude Code: ' + detail));
       }
       if (out.structured_output && typeof out.structured_output === 'object') return resolve(out.structured_output);

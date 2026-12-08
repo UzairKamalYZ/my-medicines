@@ -12,7 +12,8 @@ services:
       # only reachable locally; Cloudflare Tunnel exposes it
       - "127.0.0.1:${MEDICINES_PORT:-8052}:3000"
     environment:
-      # Optional: turns on "Read the box with AI". Put ONE of these in a .env file next to
+      # Optional: turns on "Read the box with AI" (see the README). Simplest: use the server's own
+      # Claude Code login via docker-compose.override.yml. Or put ONE of these in a .env file next to
       # this file (never committed); without either the app works, without AI reading.
       #   CLAUDE_CODE_OAUTH_TOKEN  from `claude setup-token`: uses your Claude subscription
       #   ANTHROPIC_API_KEY        an API key: billed as API usage
