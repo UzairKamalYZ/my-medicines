@@ -106,6 +106,13 @@ The square DataMatrix code holds the international product number (GTIN), which 
 list doesn't have. The first time you scan a product, pick it from the list (or let the AI read
 the name); the app remembers the match in `/data/gtin-map.json` and fills it in by itself next time.
 
+### What a medicine is for
+
+Each medicine shows what it is used for (Pain & fever, Allergy, Cough & cold, Hair loss, …),
+worked out from its ATC code in the official list (`purpose.js`). Tap **✏️ Used for** to set
+or change it, e.g. for medicines typed in by hand. The search matches the name, what it is used
+for, the active ingredients and notes, and the chips under it filter by use.
+
 ### Prices
 
 Every medicine linked to a CNK shows today's official public price (from SAM, refreshed with the

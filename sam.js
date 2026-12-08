@@ -9,6 +9,7 @@
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
+const { purposeOf } = require('./purpose');
 const { Worker, isMainThread, workerData, parentPort } = require('worker_threads');
 
 const SAM_URL = process.env.SAM_URL || 'https://www.vas.ehealth.fgov.be/websamcivics/samcivics/download';
@@ -258,7 +259,8 @@ function createSam(dataDir, log = console.log) {
     const amp = index.amps[p.a];
     return {
       cnk, name: amp.name, title: p.title, company: amp.company, pack: p.pack, form: amp.form, route: amp.route,
-      ingredients: amp.ingredients, atc: p.atc, prescription: p.delivery, status: p.status || amp.status,
+      ingredients: amp.ingredients, atc: p.atc, purpose: purposeOf(p.atc && p.atc.code),
+      prescription: p.delivery, status: p.status || amp.status,
       price: p.price, reimbursable: p.reimbursable, leaflet: p.leaflet, spc: p.spc, bcfi: p.bcfi,
     };
   }

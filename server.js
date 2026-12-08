@@ -36,6 +36,7 @@ process.on('unhandledRejection', e => console.error('unhandled:', e));
 
 // Belgium's official medicines list, for looking up scanned CNK codes and names
 const sam = createSam(DATA_DIR);
+const { ALL_PURPOSES } = require('./purpose');
 sam.start();
 
 function load() {
@@ -79,11 +80,13 @@ function learnGtin(gtin, cnkCode) {
   catch (e) { console.error('could not save ' + GTIN_FILE + ': ' + e.message); }
 }
 
-// Official price today for a saved medicine linked by CNK, or null
+// From the official list, for a saved medicine linked by CNK: today's price, what it is for
+// (from its ATC code) and its active ingredients; null when it isn't linked or listed
 function priceOf(gtin) {
   const cnk = /^CNK(\d{7})$/.exec(gtin || '');
   const p = cnk ? sam.describe(cnk[1]) : null;
-  return p && !p.nonMedicinal ? { price: p.price ?? null, reimbursable: p.reimbursable ?? null } : null;
+  return p && !p.nonMedicinal ? { price: p.price ?? null, reimbursable: p.reimbursable ?? null,
+    autoPurpose: p.purpose || '', ingredients: p.ingredients || [], atcName: (p.atc && p.atc.name) || '' } : null;
 }
 const isDate = v => /^\d{4}-\d{2}-\d{2}$/.test(v);
 
@@ -110,7 +113,7 @@ const server = http.createServer(async (req, res) => {
   try {
     if (url === '/api/health') return send(res, 200, { ok: true });
 
-    if (url === '/api/config') return send(res, 200, { ai: ai.enabled(), aiVia: ai.provider(), sam: sam.status() });
+    if (url === '/api/config') return send(res, 200, { ai: ai.enabled(), aiVia: ai.provider(), sam: sam.status(), purposes: ALL_PURPOSES });
 
     // Everything the official list knows about a CNK code
     const pm = url.match(/^\/api\/product\/(\d{7})$/);
@@ -154,7 +157,9 @@ const server = http.createServer(async (req, res) => {
       const out = list.map(m => {
         const p = priceOf(m.gtin);
         if (p && p.price != null && m.priceAtAdd == null) { m.priceAtAdd = p.price; changed = true; }
-        return { ...m, price: p ? p.price : null, reimbursable: p ? p.reimbursable : null };
+        return { ...m, price: p ? p.price : null, reimbursable: p ? p.reimbursable : null,
+          // the user's own "Used for" wins over the one from the official list
+          purpose: m.purpose || (p ? p.autoPurpose : ''), ingredients: p ? p.ingredients : [], atcName: p ? p.atcName : '' };
       });
       if (changed) save(list);
       return send(res, 200, out);
@@ -170,6 +175,7 @@ const server = http.createServer(async (req, res) => {
         batch: str(b.batch, 40),
         serial: str(b.serial, 40),
         notes: str(b.notes, 500),
+        purpose: str(b.purpose, 60),
         ntin: /^\d{14}$/.test(str(b.ntin, 14)) ? str(b.ntin, 14) : '',
         link: /^https?:\/\//i.test(str(b.link, 500)) ? str(b.link, 500) : '',
         addedAt: new Date().toISOString(),
@@ -187,19 +193,24 @@ const server = http.createServer(async (req, res) => {
 
     const m = url.match(/^\/api\/medicines\/([\w-]+)$/);
     // Link a saved medicine to a product in the official list (by CNK)
+    // Change a saved medicine: link it to a product in the official list (cnk), and/or set
+    // what it is used for (purpose; empty = from the official list again)
     if (m && req.method === 'PATCH') {
       const b = await readBody(req);
-      const cnk = str(b.cnk, 7);
-      const product = /^\d{7}$/.test(cnk) ? sam.describe(cnk) : null;
-      if (!product) return send(res, 400, { error: 'unknown CNK' });
       const list = load();
       const item = list.find(x => x.id === m[1]);
       if (!item) return send(res, 404, { error: 'not found' });
-      if (/^\d{14}$/.test(item.gtin || '') && !item.ntin) item.ntin = item.gtin;
-      item.gtin = 'CNK' + cnk;
-      learnGtin(item.ntin, item.gtin);
+      if (b.cnk !== undefined) {
+        const cnk = str(b.cnk, 7);
+        const product = /^\d{7}$/.test(cnk) ? sam.describe(cnk) : null;
+        if (!product) return send(res, 400, { error: 'unknown CNK' });
+        if (/^\d{14}$/.test(item.gtin || '') && !item.ntin) item.ntin = item.gtin;
+        item.gtin = 'CNK' + cnk;
+        learnGtin(item.ntin, item.gtin);
+        if (product.price != null) item.priceAtAdd = product.price; else delete item.priceAtAdd;
+      }
       if (str(b.name)) item.name = str(b.name);
-      if (product.price != null) item.priceAtAdd = product.price; else delete item.priceAtAdd;
+      if (typeof b.purpose === 'string') item.purpose = str(b.purpose, 60);
       save(list);
       return send(res, 200, item);
     }

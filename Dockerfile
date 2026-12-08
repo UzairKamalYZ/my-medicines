@@ -5,7 +5,7 @@ WORKDIR /app
 RUN apk add --no-cache libgcc libstdc++ ripgrep
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
-COPY server.js sam.js ai.js ./
+COPY server.js sam.js ai.js purpose.js ./
 COPY public ./public
 # Starts as root only to take over /data, then runs as the user `node` (see server.js)
 ENV PORT=3000 DATA_DIR=/data RUN_AS=node USE_BUILTIN_RIPGREP=0

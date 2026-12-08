@@ -104,7 +104,8 @@
                       padding:10px; font:inherit; font-size:14px; cursor:pointer; }
     .suggest button:hover { background:var(--surface-2); }
     .suggest button small { color:var(--muted); }
-    .card .acts { display:flex; gap:16px; flex-wrap:wrap; }
+    .card .acts { display:flex; gap:6px 16px; flex-wrap:wrap; align-items:baseline; }
+    .card .acts .weblink { margin-top:8px; }
     /* Expiry reminders: expired and soon-to-expire entries turn red */
     .card.is-expired { background:var(--red-bg); border-color:var(--red); border-left:5px solid var(--red); }
     .card.is-soon { border-color:var(--red); border-left:5px solid var(--red); }
@@ -114,6 +115,18 @@
     .remind { background:var(--red-bg); color:var(--red); border:1px solid var(--red); border-radius:12px; padding:10px 14px;
               margin:-6px 0 16px; font-size:14px; font-weight:600; cursor:pointer; }
     .remind small { display:block; font-weight:500; opacity:.85; }
+    .tag { display:inline-block; margin-top:6px; padding:2px 10px; border-radius:999px; font-size:12px; font-weight:600;
+           background:var(--brand-soft); color:var(--brand); }
+    .tag.none { background:none; border:1px dashed var(--line); color:var(--muted); }
+    .chips { display:flex; gap:6px; overflow-x:auto; margin:-4px 0 14px; padding-bottom:2px; scrollbar-width:none; }
+    .chips:empty { display:none; }
+    .chips button { flex:none; border:1px solid var(--line); background:var(--card); color:var(--text-2); border-radius:999px;
+                    padding:5px 12px; font:inherit; font-size:12.5px; font-weight:600; cursor:pointer; white-space:nowrap; }
+    .chips button.on { background:var(--brand-solid); border-color:var(--brand-solid); color:#fff; }
+    .edit-purpose { display:flex; gap:8px; margin-top:10px; }
+    .edit-purpose.hidden { display:none; }
+    .edit-purpose input { margin:0; padding:8px 10px; font-size:15px; }
+    .edit-purpose button { flex:none; border:0; border-radius:8px; padding:0 14px; background:var(--brand-solid); color:#fff; font:inherit; font-weight:600; cursor:pointer; }
     .card .weblink { color:var(--brand); font-size:13px; font-weight:600; text-decoration:none; }
     .value { display:flex; justify-content:space-between; align-items:baseline; gap:10px; background:var(--surface-2); border:1px solid var(--line);
              border-radius:12px; padding:10px 14px; margin:-6px 0 16px; font-size:13px; color:var(--text-2); }
@@ -145,7 +158,8 @@
       </div>
       <div id="remind" class="remind hidden" role="button" title="Show these"></div>
       <div id="value" class="value hidden"></div>
-      <input id="search" placeholder="Search medicines…">
+      <input id="search" type="search" placeholder="Search: name, pain, allergy, ingredient…">
+      <div id="chips" class="chips"></div>
       <div id="list"></div>
     </section>
 
@@ -168,6 +182,9 @@
         <div id="suggest" class="suggest"></div>
         <label>Expiry date *</label>
         <input id="f-expiry" type="date" required>
+        <label>Used for</label>
+        <input id="f-purpose" list="purposeList" placeholder="e.g. Pain & fever, Allergy, Hair loss" autocomplete="off">
+        <datalist id="purposeList"></datalist>
         <label>Batch</label>
         <input id="f-batch">
         <label>Notes</label>
@@ -347,7 +364,14 @@
     // ---------- overview ----------
     function render() {
       const q = $('search').value.toLowerCase();
-      const items = medicines.filter(m => m.name.toLowerCase().includes(q));
+      // Search matches the name, what it is used for, active ingredients, the drug class and notes
+      const words = q.split(/\s+/).filter(Boolean);
+      const hay = m => [m.name, m.purpose, ...(m.ingredients || []), m.atcName, m.notes].join(' ').toLowerCase();
+      const items = medicines.filter(m => (!purposeFilter || m.purpose === purposeFilter) && words.every(w => hay(m).includes(w)));
+      const uses = [...new Set(medicines.map(m => m.purpose).filter(Boolean))].sort();
+      if (purposeFilter && !uses.includes(purposeFilter)) purposeFilter = '';
+      $('chips').innerHTML = uses.length ? [['', 'All'], ...uses.map(u => [u, u])].map(([v, t]) =>
+        `<button type="button" data-use="${esc(v)}" class="${v === purposeFilter ? 'on' : ''}">${esc(t)}</button>`).join('') : '';
 
       $('countTotal').textContent = medicines.length;
       $('countSoon').textContent = medicines.filter(m => status(m.expiry).cls === 'soon').length;
@@ -372,6 +396,7 @@
           <div class="row">
             <div>
               <div class="name">${esc(m.name)}</div>
+              ${m.purpose ? `<span class="tag" title="Used for">${esc(m.purpose)}</span>` : ''}
               <div class="meta">Expires <b>${fmtDate(m.expiry)}</b>${m.batch ? ' · Batch ' + esc(m.batch) : ''}</div>
               ${priceHtml(m)}
               ${m.notes ? `<div class="meta">${esc(m.notes)}</div>` : ''}
@@ -382,10 +407,12 @@
             ${cnkOf(m.gtin) ? `<button class="del" data-info="${esc(cnkOf(m.gtin))}">ℹ️ Info</button>`
               : `<button class="del" data-link="${esc(m.id)}">🔎 Find in database</button>`}
             ${/^https?:\/\//.test(m.link || '') ? `<a class="weblink" href="${esc(m.link)}" target="_blank" rel="noopener">🔗 Leaflet / info</a>` : ''}
+            <button class="del" data-use-edit="${esc(m.id)}">✏️ Used for</button>
             <button class="del" data-id="${esc(m.id)}">Remove</button>
           </div>
           <div class="info hidden"></div>
           <div class="link hidden"></div>
+          <form class="edit-purpose hidden"><input list="purposeList" placeholder="Used for, e.g. Allergy" autocomplete="off"><button>Save</button></form>
         </div>`;
       }).join('');
     }
@@ -440,6 +467,14 @@
       if (!b) return;
       if (b.dataset.id) return deleteMedicine(b.dataset.id);
       if (b.dataset.link) return openLink(b.closest('.card'), b.dataset.link);
+      if (b.dataset.useEdit) {
+        const f = b.closest('.card').querySelector('.edit-purpose');
+        if (!f.classList.contains('hidden')) return f.classList.add('hidden');
+        const m = medicines.find(x => x.id === b.dataset.useEdit);
+        f.dataset.id = m.id; f.querySelector('input').value = m.purpose || '';
+        f.classList.remove('hidden'); f.querySelector('input').focus();
+        return;
+      }
       const box = b.closest('.card').querySelector('.info');
       if (!box.classList.contains('hidden')) return box.classList.add('hidden');
       box.innerHTML = 'Looking it up…'; box.classList.remove('hidden');
@@ -448,6 +483,23 @@
     });
     $('list').addEventListener('input', e => { const box = e.target.closest('.link'); if (box) linkSearch(box); });
     $('search').addEventListener('input', render);
+    let purposeFilter = '';
+    $('chips').addEventListener('click', e => {
+      const b = e.target.closest('button[data-use]');
+      if (!b) return;
+      purposeFilter = b.dataset.use === purposeFilter ? '' : b.dataset.use;
+      render();
+    });
+    // Save a card's "Used for" (empty: back to the one from the official list)
+    $('list').addEventListener('submit', async e => {
+      const f = e.target.closest('.edit-purpose');
+      if (!f) return;
+      e.preventDefault();
+      const r = await fetch('api/medicines/' + f.dataset.id, { method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ purpose: f.querySelector('input').value }) });
+      if (!r.ok) return alert('Could not save: ' + ((await r.json().catch(() => ({}))).error || 'HTTP ' + r.status));
+      loadMedicines();
+    });
     $('remind').onclick = () => { const c = document.querySelector('#list .is-expired, #list .is-soon'); if (c) c.scrollIntoView({ behavior: 'smooth', block: 'center' }); };
 
     // ---------- tabs ----------
@@ -473,7 +525,7 @@
     const scanDiag = text => { $('scanDiag').textContent = text; };
     const sleep = ms => new Promise(r => setTimeout(r, ms));
     let stream = null, scanning = false, starting = false;
-    const APP_VERSION = '2026-12-08d';
+    const APP_VERSION = '2026-12-08e';
 
     // Some phones' own barcode reader never answers (no result, no error). Everything that
     // waits on it gets a time limit, and once it has failed to answer it is not used again.
@@ -737,6 +789,7 @@
       $('f-name').value = known ? known.name : '';
       $('f-expiry').value = gs1DateToIso(data.expiry);
       $('f-batch').value = data.batch || '';
+      $('f-purpose').value = known ? known.purpose || '' : '';
       $('f-notes').value = '';
       $('f-gtin').value = data.gtin || '';
       $('f-serial').value = data.serial || '';
@@ -759,6 +812,7 @@
     fetch('api/config').then(r => r.json()).then(c => {
       config = c;
       $('aiBtn').classList.toggle('hidden', !c.ai);
+      $('purposeList').innerHTML = (c.purposes || []).map(u => `<option value="${esc(u)}">`).join('');
     }).catch(() => {});
 
     const cnkOf = gtin => (/^CNK\d{7}$/.test(gtin || '') ? gtin.slice(3) : null);
@@ -779,7 +833,7 @@
         for (const l of ['nl', 'fr', 'de', 'en'])
           if (o && o[l] && /^https?:\/\//.test(o[l])) links.push(`<a href="${esc(o[l])}" target="_blank" rel="noopener">${label} ${l.toUpperCase()}</a>`);
       return `<div class="t">${esc(p.title || p.name)}</div>` +
-        row('Company', p.company) + row('Active ingredients', (p.ingredients || []).join(', ')) +
+        row('Used for', p.purpose) + row('Company', p.company) + row('Active ingredients', (p.ingredients || []).join(', ')) +
         row('Form', [p.form, p.route].filter(Boolean).join(' · ')) + row('Pack', packText(p.pack)) +
         row('Prescription', prescriptionText(p.prescription)) +
         row('Price', p.price ? `€ ${p.price.toFixed(2)}` + (p.reimbursable ? ' (reimbursed)' : '') : '') +
@@ -791,6 +845,7 @@
     function applyProduct(p, setName = true) {
       showInfo(p);
       $('f-gtin').value = 'CNK' + p.cnk;
+      if (p.purpose && !$('f-purpose').value) $('f-purpose').value = p.purpose;
       if (setName || !$('f-name').value) $('f-name').value = productName(p);
       $('suggest').innerHTML = '';
     }
@@ -911,7 +966,7 @@
       e.preventDefault();
       const body = {
         name: $('f-name').value, expiry: $('f-expiry').value, batch: $('f-batch').value,
-        notes: $('f-notes').value, gtin: $('f-gtin').value, serial: $('f-serial').value, link: $('f-link').value, ntin: $('f-ntin').value,
+        notes: $('f-notes').value, purpose: $('f-purpose').value, gtin: $('f-gtin').value, serial: $('f-serial').value, link: $('f-link').value, ntin: $('f-ntin').value,
       };
       const r = await fetch('api/medicines', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
