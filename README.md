@@ -95,6 +95,14 @@ It uses about 300 MB of memory once loaded, and about 350 MB at most while impor
 - **Expiry dates and lots** are never in a database (they differ per box): they come from the
   box's DataMatrix code, the AI reading, or you.
 
+### Prices
+
+Every medicine linked to a CNK shows today's official public price (from SAM, refreshed with the
+daily update). The list shows the total **cabinet value**, and a ▲/▼ chip when the price changed
+since the medicine was added. Medicines typed in by hand get a **🔎 Find in database** button to
+link them to the right product (and so get info and a price). These are official list prices:
+not what you pay after reimbursement, and without pharmacy discounts.
+
 ## Reading boxes with AI (optional)
 
 Off until the server can reach Claude. Two ways; use **one**:

@@ -61,6 +61,12 @@ function readBody(req, limit = 1e5) {
 }
 
 const str = (v, max = 200) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+// Official price today for a saved medicine linked by CNK, or null
+function priceOf(gtin) {
+  const cnk = /^CNK(\d{7})$/.exec(gtin || '');
+  const p = cnk ? sam.describe(cnk[1]) : null;
+  return p && !p.nonMedicinal ? { price: p.price ?? null, reimbursable: p.reimbursable ?? null } : null;
+}
 const isDate = v => /^\d{4}-\d{2}-\d{2}$/.test(v);
 
 const MIME = {
@@ -117,7 +123,16 @@ const server = http.createServer(async (req, res) => {
 
     if (url === '/api/medicines' && req.method === 'GET') {
       const list = load().sort((a, b) => a.expiry.localeCompare(b.expiry));
-      return send(res, 200, list);
+      // Today's official price for each linked medicine. Medicines saved before prices were
+      // tracked get today's price as their starting point, so later changes show up.
+      let changed = false;
+      const out = list.map(m => {
+        const p = priceOf(m.gtin);
+        if (p && p.price != null && m.priceAtAdd == null) { m.priceAtAdd = p.price; changed = true; }
+        return { ...m, price: p ? p.price : null, reimbursable: p ? p.reimbursable : null };
+      });
+      if (changed) save(list);
+      return send(res, 200, out);
     }
 
     if (url === '/api/medicines' && req.method === 'POST') {
@@ -132,6 +147,8 @@ const server = http.createServer(async (req, res) => {
         notes: str(b.notes, 500),
         addedAt: new Date().toISOString(),
       };
+      const p = priceOf(item.gtin);
+      if (p && p.price != null) item.priceAtAdd = p.price;
       if (!item.name) return send(res, 400, { error: 'name is required' });
       if (!isDate(item.expiry)) return send(res, 400, { error: 'expiry must be YYYY-MM-DD' });
       const list = load();
@@ -141,6 +158,21 @@ const server = http.createServer(async (req, res) => {
     }
 
     const m = url.match(/^\/api\/medicines\/([\w-]+)$/);
+    // Link a saved medicine to a product in the official list (by CNK)
+    if (m && req.method === 'PATCH') {
+      const b = await readBody(req);
+      const cnk = str(b.cnk, 7);
+      const product = /^\d{7}$/.test(cnk) ? sam.describe(cnk) : null;
+      if (!product) return send(res, 400, { error: 'unknown CNK' });
+      const list = load();
+      const item = list.find(x => x.id === m[1]);
+      if (!item) return send(res, 404, { error: 'not found' });
+      item.gtin = 'CNK' + cnk;
+      if (str(b.name)) item.name = str(b.name);
+      if (product.price != null) item.priceAtAdd = product.price; else delete item.priceAtAdd;
+      save(list);
+      return send(res, 200, item);
+    }
     if (m && req.method === 'DELETE') {
       const list = load();
       const next = list.filter(x => x.id !== m[1]);

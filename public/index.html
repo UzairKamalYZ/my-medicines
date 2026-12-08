@@ -104,7 +104,17 @@
                       padding:10px; font:inherit; font-size:14px; cursor:pointer; }
     .suggest button:hover { background:var(--surface-2); }
     .suggest button small { color:var(--muted); }
-    .card .acts { display:flex; gap:16px; }
+    .card .acts { display:flex; gap:16px; flex-wrap:wrap; }
+    .value { display:flex; justify-content:space-between; align-items:baseline; gap:10px; background:var(--surface-2); border:1px solid var(--line);
+             border-radius:12px; padding:10px 14px; margin:-6px 0 16px; font-size:13px; color:var(--text-2); }
+    .value b { font-family:"Sora", "Manrope", system-ui, sans-serif; font-size:18px; color:var(--text); font-weight:600; }
+    .price { color:var(--text); font-weight:600; }
+    .chg { display:inline-block; margin-left:6px; padding:1px 8px; border-radius:999px; font-size:12px; font-weight:600; }
+    .chg.up { background:var(--red-bg); color:var(--red); }
+    .chg.down { background:var(--green-bg); color:var(--green); }
+    .link { margin-top:10px; }
+    .link input { margin:0 0 8px; }
+    .link .suggest { margin:0; }
     #scanDiag:empty { display:none; }
     #scanMsg:empty { display:none; }
   </style>
@@ -123,6 +133,7 @@
         <div><b id="countSoon">0</b>Expiring soon</div>
         <div><b id="countExpired">0</b>Expired</div>
       </div>
+      <div id="value" class="value hidden"></div>
       <input id="search" placeholder="Search medicines…">
       <div id="list"></div>
     </section>
@@ -294,6 +305,10 @@
       $('countTotal').textContent = medicines.length;
       $('countSoon').textContent = medicines.filter(m => status(m.expiry).cls === 'soon').length;
       $('countExpired').textContent = medicines.filter(m => status(m.expiry).cls === 'expired').length;
+      const priced = medicines.filter(m => m.price != null);
+      $('value').classList.toggle('hidden', !priced.length);
+      $('value').innerHTML = `<span>Cabinet value<br><small>${priced.length} of ${medicines.length} with a price · official prices</small></span>` +
+        `<b>${euro(priced.reduce((t, m) => t + m.price, 0))}</b>`;
 
       if (!items.length) {
         $('list').innerHTML = `<div class="empty">${medicines.length ? 'No match.' : 'No medicines yet.<br>Tap ➕ Add to scan your first box.'}</div>`;
@@ -306,29 +321,79 @@
             <div>
               <div class="name">${esc(m.name)}</div>
               <div class="meta">Expires <b>${fmtDate(m.expiry)}</b>${m.batch ? ' · Batch ' + esc(m.batch) : ''}</div>
+              ${priceHtml(m)}
               ${m.notes ? `<div class="meta">${esc(m.notes)}</div>` : ''}
             </div>
             <span class="badge ${st.cls}">${st.text}</span>
           </div>
           <div class="acts">
-            ${cnkOf(m.gtin) ? `<button class="del" data-info="${esc(cnkOf(m.gtin))}">ℹ️ Info</button>` : ''}
+            ${cnkOf(m.gtin) ? `<button class="del" data-info="${esc(cnkOf(m.gtin))}">ℹ️ Info</button>`
+              : `<button class="del" data-link="${esc(m.id)}">🔎 Find in database</button>`}
             <button class="del" data-id="${esc(m.id)}">Remove</button>
           </div>
           <div class="info hidden"></div>
+          <div class="link hidden"></div>
         </div>`;
       }).join('');
     }
 
+    const euro = n => '€ ' + n.toFixed(2);
+    function priceHtml(m) {
+      if (m.price == null) return '';
+      let chg = '';
+      const d = m.priceAtAdd != null ? Math.round((m.price - m.priceAtAdd) * 100) / 100 : 0;
+      if (d) chg = `<span class="chg ${d > 0 ? 'up' : 'down'}" title="Price when added: ${euro(m.priceAtAdd)}">${d > 0 ? '▲' : '▼'} ${euro(Math.abs(d))} (was ${euro(m.priceAtAdd)})</span>`;
+      return `<div class="meta"><span class="price">${euro(m.price)}</span>${m.reimbursable ? ' · reimbursed' : ''}${chg}</div>`;
+    }
+
+    // Link a medicine typed in by hand to the official list, so it gets info and a price
+    function openLink(card, id) {
+      const box = card.querySelector('.link');
+      if (!box.classList.contains('hidden')) return box.classList.add('hidden');
+      const m = medicines.find(x => x.id === id);
+      box.innerHTML = `<input placeholder="Name in the medicines list…" value="${esc(m ? m.name : '')}"><div class="suggest"></div>`;
+      box.classList.remove('hidden');
+      box.dataset.id = id;
+      const input = box.querySelector('input');
+      input.focus();
+      linkSearch(box);
+    }
+    let linkTimer = null;
+    function linkSearch(box) {
+      clearTimeout(linkTimer);
+      const q = box.querySelector('input').value.trim(), out = box.querySelector('.suggest');
+      if (config.sam.state !== 'ready') { out.innerHTML = '<div class="h">The medicines list is not loaded yet.</div>'; return; }
+      if (q.length < 3) { out.innerHTML = ''; return; }
+      linkTimer = setTimeout(async () => {
+        try {
+          const list = await (await fetch('api/search?q=' + encodeURIComponent(q))).json();
+          out.innerHTML = list.length ? '<div class="h">Tap the matching product:</div>' + list.map(x =>
+            `<button type="button" data-cnk="${esc(x.cnk)}">${esc(x.name)} <small>${esc([x.pack, x.company].filter(Boolean).join(' · '))}</small></button>`).join('')
+            : '<div class="h">No match. Try fewer words, e.g. just the brand name.</div>';
+        } catch { out.innerHTML = ''; }
+      }, 250);
+    }
+    async function linkTo(box, cnk) {
+      const r = await fetch('api/medicines/' + box.dataset.id, { method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cnk }) });
+      if (!r.ok) return alert('Could not link it: ' + ((await r.json().catch(() => ({}))).error || 'HTTP ' + r.status));
+      loadMedicines();
+    }
+
     $('list').addEventListener('click', async e => {
+      const pick = e.target.closest('.link button[data-cnk]');
+      if (pick) return linkTo(pick.closest('.link'), pick.dataset.cnk);
       const b = e.target.closest('button.del');
       if (!b) return;
       if (b.dataset.id) return deleteMedicine(b.dataset.id);
+      if (b.dataset.link) return openLink(b.closest('.card'), b.dataset.link);
       const box = b.closest('.card').querySelector('.info');
       if (!box.classList.contains('hidden')) return box.classList.add('hidden');
       box.innerHTML = 'Looking it up…'; box.classList.remove('hidden');
       const p = await fetchProduct(b.dataset.info);
       box.innerHTML = p ? infoHtml(p) : 'Not found in the medicines list (yet).';
     });
+    $('list').addEventListener('input', e => { const box = e.target.closest('.link'); if (box) linkSearch(box); });
     $('search').addEventListener('input', render);
 
     // ---------- tabs ----------
@@ -354,7 +419,7 @@
     const scanDiag = text => { $('scanDiag').textContent = text; };
     const sleep = ms => new Promise(r => setTimeout(r, ms));
     let stream = null, scanning = false, starting = false;
-    const APP_VERSION = '2026-12-08a';
+    const APP_VERSION = '2026-12-08b';
 
     // Some phones' own barcode reader never answers (no result, no error). Everything that
     // waits on it gets a time limit, and once it has failed to answer it is not used again.
