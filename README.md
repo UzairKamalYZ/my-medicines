@@ -95,6 +95,13 @@ It uses about 300 MB of memory once loaded, and about 350 MB at most while impor
 - **Expiry dates and lots** are never in a database (they differ per box): they come from the
   box's DataMatrix code, the AI reading, or you.
 
+### Expiry reminders and QR codes
+
+Medicines that expired, or expire within 60 days, are marked red in the list, with a reminder
+at the top. Besides barcodes and DataMatrix codes, the scanner reads QR codes: a GS1 Digital
+Link QR (an address with /01/ product, /10/ lot, /17/ expiry) fills in the details; any other
+QR address (usually the leaflet) is saved with the medicine as a "Leaflet / info" link.
+
 ### Prices
 
 Every medicine linked to a CNK shows today's official public price (from SAM, refreshed with the
