@@ -105,6 +105,16 @@
     .suggest button:hover { background:var(--surface-2); }
     .suggest button small { color:var(--muted); }
     .card .acts { display:flex; gap:16px; flex-wrap:wrap; }
+    /* Expiry reminders: expired and soon-to-expire entries turn red */
+    .card.is-expired { background:var(--red-bg); border-color:var(--red); border-left:5px solid var(--red); }
+    .card.is-soon { border-color:var(--red); border-left:5px solid var(--red); }
+    .card.is-expired .name, .card.is-soon .name { color:var(--red); }
+    .card .badge.expired { background:var(--red); color:var(--card); }
+    .card .badge.soon { background:var(--red-bg); color:var(--red); }
+    .remind { background:var(--red-bg); color:var(--red); border:1px solid var(--red); border-radius:12px; padding:10px 14px;
+              margin:-6px 0 16px; font-size:14px; font-weight:600; cursor:pointer; }
+    .remind small { display:block; font-weight:500; opacity:.85; }
+    .card .weblink { color:var(--brand); font-size:13px; font-weight:600; text-decoration:none; }
     .value { display:flex; justify-content:space-between; align-items:baseline; gap:10px; background:var(--surface-2); border:1px solid var(--line);
              border-radius:12px; padding:10px 14px; margin:-6px 0 16px; font-size:13px; color:var(--text-2); }
     .value b { font-family:"Sora", "Manrope", system-ui, sans-serif; font-size:18px; color:var(--text); font-weight:600; }
@@ -133,6 +143,7 @@
         <div><b id="countSoon">0</b>Expiring soon</div>
         <div><b id="countExpired">0</b>Expired</div>
       </div>
+      <div id="remind" class="remind hidden" role="button" title="Show these"></div>
       <div id="value" class="value hidden"></div>
       <input id="search" placeholder="Search medicines…">
       <div id="list"></div>
@@ -163,6 +174,7 @@
         <textarea id="f-notes" rows="2" placeholder="e.g. 1 tablet when needed"></textarea>
         <input id="f-gtin" type="hidden">
         <input id="f-serial" type="hidden">
+        <input id="f-link" type="hidden">
         <div id="f-raw" class="small"></div>
         <button class="btn" type="submit" style="margin-top:12px">Save medicine</button>
         <button class="btn secondary" type="button" id="cancelBtn">Cancel</button>
@@ -221,10 +233,13 @@
     function parseCode(raw, format = '') {
       let s = String(raw).trim().replace(/^\][A-Za-z]\d/, '');   // symbology prefix (]d2, ]C1, ]Q3, ]e0)
       if (s.startsWith('[)>')) return parsePPN(s);
+      if (/^https?:\/\//i.test(s)) return parseLink(s);
       const digits = s.replace(/\s/g, '');
       format = String(format).toUpperCase();
       if (format === 'MSI')   // Belgian pharmacy code (CNK): 7 digits, printed as 1234-567
         return { gtin: 'CNK' + digits.padStart(7, '0'), kind: 'Belgian CNK barcode' };
+      if (/QR/.test(format) && /^\d{4}-?\d{3}$/.test(digits))   // a QR code holding just the CNK
+        return { gtin: 'CNK' + digits.replace('-', ''), kind: 'QR code (CNK)' };
       if (/^-?\d{7,8}$/.test(digits) && (/CODE_39/.test(format) || digits.startsWith('-')))
         return { gtin: 'PZN' + digits.replace('-', '').padStart(8, '0'), kind: 'PZN barcode' };
       // EAN/UPC (a GS1 string with (01) is always longer than 13 digits)
@@ -257,6 +272,37 @@
         else if (ai === '21') out.serial = value;
       }
       if (Object.keys(out).length) out.kind = 'GS1 code';
+      return out;
+    }
+
+    // QR codes with a web address. GS1 Digital Link puts the product data in the address:
+    //   https://example.com/01/05412345000013/10/LOT1/21/SER9?17=271231
+    // (also gtin / lot / ser / exp as names). Any other address is kept as a link, usually the leaflet.
+    function parseLink(s) {
+      let u;
+      try { u = new URL(s); } catch { return {}; }
+      const NAMES = { gtin: '01', lot: '10', batch: '10', ser: '21', serial: '21', exp: '17', expiry: '17', cnk: 'cnk' };
+      const ais = {};
+      const parts = u.pathname.split('/').filter(Boolean).map(decodeURIComponent);
+      for (let i = 0; i < parts.length - 1; i++) {
+        const k = NAMES[parts[i].toLowerCase()] || parts[i];
+        if (/^(01|02|10|15|17|21)$/.test(k) || k === 'cnk') { ais[k] = parts[i + 1]; i++; }
+      }
+      for (const [key, v] of u.searchParams) {
+        const k = NAMES[key.toLowerCase()] || key;
+        if (/^(01|02|10|15|17|21)$/.test(k) || k === 'cnk') ais[k] ??= v;
+      }
+      const out = {};
+      const gtin = ais['01'] || ais['02'];
+      if (/^\d{8,14}$/.test(gtin || '')) out.gtin = gtin.padStart(14, '0');
+      const cnk = (ais.cnk || '').replace(/\D/g, '');
+      if (cnk.length === 7) out.gtin = 'CNK' + cnk;
+      const exp = ais['17'] || ais['15'];
+      if (/^\d{6}$/.test(exp || '')) out.expiry = exp;
+      if (ais['10']) out.batch = ais['10'].slice(0, 40);
+      if (ais['21']) out.serial = ais['21'].slice(0, 40);
+      out.url = s;
+      out.kind = out.gtin || out.expiry ? 'QR code (GS1 Digital Link)' : 'QR code with a link';
       return out;
     }
 
@@ -305,6 +351,11 @@
       $('countTotal').textContent = medicines.length;
       $('countSoon').textContent = medicines.filter(m => status(m.expiry).cls === 'soon').length;
       $('countExpired').textContent = medicines.filter(m => status(m.expiry).cls === 'expired').length;
+      const nExp = medicines.filter(m => status(m.expiry).cls === 'expired').length;
+      const nSoon = medicines.filter(m => status(m.expiry).cls === 'soon').length;
+      $('remind').classList.toggle('hidden', !(nExp || nSoon));
+      $('remind').innerHTML = '⚠️ ' + [nExp && `${nExp} expired`, nSoon && `${nSoon} expiring within ${SOON_DAYS} days`].filter(Boolean).join(' · ') +
+        '<small>Marked in red below. Check them, then replace or remove them.</small>';
       const priced = medicines.filter(m => m.price != null);
       $('value').classList.toggle('hidden', !priced.length);
       $('value').innerHTML = `<span>Cabinet value<br><small>${priced.length} of ${medicines.length} with a price · official prices</small></span>` +
@@ -316,7 +367,7 @@
       }
       $('list').innerHTML = items.map(m => {
         const st = status(m.expiry);
-        return `<div class="card">
+        return `<div class="card ${st.cls === 'expired' ? 'is-expired' : st.cls === 'soon' ? 'is-soon' : ''}">
           <div class="row">
             <div>
               <div class="name">${esc(m.name)}</div>
@@ -329,6 +380,7 @@
           <div class="acts">
             ${cnkOf(m.gtin) ? `<button class="del" data-info="${esc(cnkOf(m.gtin))}">ℹ️ Info</button>`
               : `<button class="del" data-link="${esc(m.id)}">🔎 Find in database</button>`}
+            ${/^https?:\/\//.test(m.link || '') ? `<a class="weblink" href="${esc(m.link)}" target="_blank" rel="noopener">🔗 Leaflet / info</a>` : ''}
             <button class="del" data-id="${esc(m.id)}">Remove</button>
           </div>
           <div class="info hidden"></div>
@@ -395,6 +447,7 @@
     });
     $('list').addEventListener('input', e => { const box = e.target.closest('.link'); if (box) linkSearch(box); });
     $('search').addEventListener('input', render);
+    $('remind').onclick = () => { const c = document.querySelector('#list .is-expired, #list .is-soon'); if (c) c.scrollIntoView({ behavior: 'smooth', block: 'center' }); };
 
     // ---------- tabs ----------
     function showTab(name) {
@@ -419,7 +472,7 @@
     const scanDiag = text => { $('scanDiag').textContent = text; };
     const sleep = ms => new Promise(r => setTimeout(r, ms));
     let stream = null, scanning = false, starting = false;
-    const APP_VERSION = '2026-12-08b';
+    const APP_VERSION = '2026-12-08c';
 
     // Some phones' own barcode reader never answers (no result, no error). Everything that
     // waits on it gets a time limit, and once it has failed to answer it is not used again.
@@ -647,7 +700,7 @@
     function bestCode(codes) {
       const scored = codes.map(c => {
         const d = parseCode(c.rawValue, c.format);
-        return { c, score: (d.expiry ? 4 : 0) + (d.batch ? 2 : 0) + (d.gtin ? 1 : 0) };
+        return { c, score: (d.expiry ? 4 : 0) + (d.batch ? 2 : 0) + (d.gtin ? 1 : 0) + (d.url ? 0.5 : 0) };
       });
       scored.sort((a, b) => b.score - a.score);
       return scored[0].c;
@@ -656,7 +709,13 @@
     function onScanned(text, format) {
       const data = parseCode(text, format);
       openForm({ ...data, raw: text });
-      if (!data.expiry) {
+      if (!data.expiry && data.url && !data.gtin) {
+        scanMsg('This QR code links to a web page (usually the leaflet). It is saved with the medicine as "🔗 Leaflet / info". ' +
+          'Type the name and expiry date' + (config.ai ? ', or use "Read the box with AI".' : '.'), true);
+        const a = document.createElement('a');
+        a.href = data.url; a.target = '_blank'; a.rel = 'noopener'; a.textContent = ' Open the page';
+        $('scanMsg').append(a);
+      } else if (!data.expiry) {
         scanMsg(data.gtin
           ? `Read the ${data.kind}: it only holds the product number, not the expiry date. Type the expiry date printed or stamped on the box` +
             (config.ai ? ', or use "Read the box with AI" with a photo of the side that shows it.' : '. (If the box also has a small square code, scan that instead: it holds the expiry date.)')
@@ -674,6 +733,7 @@
       $('f-notes').value = '';
       $('f-gtin').value = data.gtin || '';
       $('f-serial').value = data.serial || '';
+      $('f-link').value = data.url || '';
       $('f-raw').textContent = data.raw ? 'Scanned: ' + data.raw.replace(/\x1d/g, '<GS>') : '';
       $('suggest').innerHTML = '';
       showInfo(null);
@@ -837,7 +897,7 @@
       e.preventDefault();
       const body = {
         name: $('f-name').value, expiry: $('f-expiry').value, batch: $('f-batch').value,
-        notes: $('f-notes').value, gtin: $('f-gtin').value, serial: $('f-serial').value,
+        notes: $('f-notes').value, gtin: $('f-gtin').value, serial: $('f-serial').value, link: $('f-link').value,
       };
       const r = await fetch('api/medicines', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),

@@ -145,6 +145,7 @@ const server = http.createServer(async (req, res) => {
         batch: str(b.batch, 40),
         serial: str(b.serial, 40),
         notes: str(b.notes, 500),
+        link: /^https?:\/\//i.test(str(b.link, 500)) ? str(b.link, 500) : '',
         addedAt: new Date().toISOString(),
       };
       const p = priceOf(item.gtin);
