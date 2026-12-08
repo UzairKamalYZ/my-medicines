@@ -102,6 +102,10 @@ at the top. Besides barcodes and DataMatrix codes, the scanner reads QR codes: a
 Link QR (an address with /01/ product, /10/ lot, /17/ expiry) fills in the details; any other
 QR address (usually the leaflet) is saved with the medicine as a "Leaflet / info" link.
 
+The square DataMatrix code holds the international product number (GTIN), which the official
+list doesn't have. The first time you scan a product, pick it from the list (or let the AI read
+the name); the app remembers the match in `/data/gtin-map.json` and fills it in by itself next time.
+
 ### Prices
 
 Every medicine linked to a CNK shows today's official public price (from SAM, refreshed with the

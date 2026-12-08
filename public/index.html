@@ -175,6 +175,7 @@
         <input id="f-gtin" type="hidden">
         <input id="f-serial" type="hidden">
         <input id="f-link" type="hidden">
+        <input id="f-ntin" type="hidden">
         <div id="f-raw" class="small"></div>
         <button class="btn" type="submit" style="margin-top:12px">Save medicine</button>
         <button class="btn secondary" type="button" id="cancelBtn">Cancel</button>
@@ -472,7 +473,7 @@
     const scanDiag = text => { $('scanDiag').textContent = text; };
     const sleep = ms => new Promise(r => setTimeout(r, ms));
     let stream = null, scanning = false, starting = false;
-    const APP_VERSION = '2026-12-08c';
+    const APP_VERSION = '2026-12-08d';
 
     // Some phones' own barcode reader never answers (no result, no error). Everything that
     // waits on it gets a time limit, and once it has failed to answer it is not used again.
@@ -708,7 +709,13 @@
 
     function onScanned(text, format) {
       const data = parseCode(text, format);
-      openForm({ ...data, raw: text });
+      const found = openForm({ ...data, raw: text });
+      if (data.expiry && /^\d{14}$/.test(data.gtin || '')) found.then(p => {
+        if (!p && !$('f-name').value) scanMsg('Read the expiry date, lot and product number. This product is not recognised yet: ' +
+          'type its name and tap the match from the list (next time it is filled in by itself)' +
+          (config.ai ? ', or use "Read the box with AI".' : '.'));
+      });
+      return found;
       if (!data.expiry && data.url && !data.gtin) {
         scanMsg('This QR code links to a web page (usually the leaflet). It is saved with the medicine as "🔗 Leaflet / info". ' +
           'Type the name and expiry date' + (config.ai ? ', or use "Read the box with AI".' : '.'), true);
@@ -726,7 +733,7 @@
     function openForm(data = {}) {
       $('form').classList.remove('hidden');
       // Reuse the name if this product was saved before
-      const known = data.gtin && medicines.find(m => m.gtin === data.gtin);
+      const known = data.gtin && medicines.find(m => m.gtin === data.gtin || m.ntin === data.gtin);
       $('f-name').value = known ? known.name : '';
       $('f-expiry').value = gs1DateToIso(data.expiry);
       $('f-batch').value = data.batch || '';
@@ -734,12 +741,17 @@
       $('f-gtin').value = data.gtin || '';
       $('f-serial').value = data.serial || '';
       $('f-link').value = data.url || '';
+      $('f-ntin').value = /^\d{14}$/.test(data.gtin || '') ? data.gtin : '';
       $('f-raw').textContent = data.raw ? 'Scanned: ' + data.raw.replace(/\x1d/g, '<GS>') : '';
       $('suggest').innerHTML = '';
       showInfo(null);
       (known ? $('f-expiry') : $('f-name')).focus();
-      const cnk = cnkOf(data.gtin);
-      if (cnk) fetchProduct(cnk).then(p => { if (p) applyProduct(p, !known); });
+      const cnk = cnkOf(data.gtin) || cnkOf(known && known.gtin);
+      // Resolves to the product from the official list, or null when it isn't known yet
+      const lookup = cnk ? fetchProduct(cnk)
+        : $('f-ntin').value ? fetch('api/gtin/' + $('f-ntin').value).then(r => (r.ok ? r.json() : null)).catch(() => null)
+        : Promise.resolve(null);
+      return lookup.then(p => { if (p) applyProduct(p, !known); return p; });
     }
 
     // ---------- the official medicines list (SAM) ----------
@@ -875,10 +887,12 @@
         if (!codes.length) throw new Error('none');
         const code = bestCode(codes);
         scanMsg('');
-        onScanned(code.rawValue, code.format);
-        // The code has no expiry date: let the AI read it from the same photo
-        if (config.ai && !parseCode(code.rawValue, code.format).expiry)
-          await readWithAi(file, true).catch(err => scanMsg('AI reading failed: ' + err.message + '. Type the expiry date from the box.', true));
+        const product = await onScanned(code.rawValue, code.format);
+        // The code has no expiry date, or the product isn't known: let the AI read the same photo
+        const read = parseCode(code.rawValue, code.format);
+        if (config.ai && (!read.expiry || (!product && !$('f-name').value)))
+          await readWithAi(file, true).catch(err => scanMsg('AI reading failed: ' + err.message +
+            (read.expiry ? '. Type the name of the medicine.' : '. Type the expiry date from the box.'), true));
       } catch (e) {
         if (e.message !== 'none') log.push(errText(e));
         scanDiag(log.join(' · '));
@@ -897,7 +911,7 @@
       e.preventDefault();
       const body = {
         name: $('f-name').value, expiry: $('f-expiry').value, batch: $('f-batch').value,
-        notes: $('f-notes').value, gtin: $('f-gtin').value, serial: $('f-serial').value, link: $('f-link').value,
+        notes: $('f-notes').value, gtin: $('f-gtin').value, serial: $('f-serial').value, link: $('f-link').value, ntin: $('f-ntin').value,
       };
       const r = await fetch('api/medicines', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),

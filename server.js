@@ -61,6 +61,21 @@ function readBody(req, limit = 1e5) {
 }
 
 const str = (v, max = 200) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+// What the app learned: product number in the box's DataMatrix/barcode (GTIN) -> CNK.
+// The official list (SAM) has only CNK codes, so the first scan of a product is matched by
+// hand (or by the AI) and remembered here for the next scan.
+const GTIN_FILE = path.join(DATA_DIR, 'gtin-map.json');
+function gtinMap() { try { return JSON.parse(fs.readFileSync(GTIN_FILE, 'utf8')); } catch { return {}; } }
+function learnGtin(gtin, cnkCode) {
+  const cnk = /^CNK(\d{7})$/.exec(cnkCode || '');
+  if (!/^\d{14}$/.test(gtin || '') || !cnk) return;
+  const map = gtinMap();
+  if (map[gtin] === cnk[1]) return;
+  map[gtin] = cnk[1];
+  try { fs.writeFileSync(GTIN_FILE + '.tmp', JSON.stringify(map)); fs.renameSync(GTIN_FILE + '.tmp', GTIN_FILE); }
+  catch (e) { console.error('could not save ' + GTIN_FILE + ': ' + e.message); }
+}
+
 // Official price today for a saved medicine linked by CNK, or null
 function priceOf(gtin) {
   const cnk = /^CNK(\d{7})$/.exec(gtin || '');
@@ -99,6 +114,13 @@ const server = http.createServer(async (req, res) => {
     if (pm) {
       const product = sam.describe(pm[1]);
       return product ? send(res, 200, product) : send(res, 404, { error: 'not in the medicines list', sam: sam.status().state });
+    }
+
+    const g = url.match(/^\/api\/gtin\/(\d{14})$/);
+    if (g) {
+      const cnk = gtinMap()[g[1]];
+      const product = cnk ? sam.describe(cnk) : null;
+      return product ? send(res, 200, product) : send(res, 404, { error: 'not matched yet' });
     }
 
     if (url === '/api/search') {
@@ -145,11 +167,13 @@ const server = http.createServer(async (req, res) => {
         batch: str(b.batch, 40),
         serial: str(b.serial, 40),
         notes: str(b.notes, 500),
+        ntin: /^\d{14}$/.test(str(b.ntin, 14)) ? str(b.ntin, 14) : '',
         link: /^https?:\/\//i.test(str(b.link, 500)) ? str(b.link, 500) : '',
         addedAt: new Date().toISOString(),
       };
       const p = priceOf(item.gtin);
       if (p && p.price != null) item.priceAtAdd = p.price;
+      learnGtin(item.ntin, item.gtin);
       if (!item.name) return send(res, 400, { error: 'name is required' });
       if (!isDate(item.expiry)) return send(res, 400, { error: 'expiry must be YYYY-MM-DD' });
       const list = load();
@@ -168,7 +192,9 @@ const server = http.createServer(async (req, res) => {
       const list = load();
       const item = list.find(x => x.id === m[1]);
       if (!item) return send(res, 404, { error: 'not found' });
+      if (/^\d{14}$/.test(item.gtin || '') && !item.ntin) item.ntin = item.gtin;
       item.gtin = 'CNK' + cnk;
+      learnGtin(item.ntin, item.gtin);
       if (str(b.name)) item.name = str(b.name);
       if (product.price != null) item.priceAtAdd = product.price; else delete item.priceAtAdd;
       save(list);
